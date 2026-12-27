@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { comprobar } from '../server/proyecto.ts'
-import { crearGrafo, crearProyecto } from '../server/codigo.ts'
+import { crearGrafo, crearProyecto, RAIZ } from '../server/codigo.ts'
 import { EJEMPLOS, vacio } from '../shared/ejemplos.ts'
-import type { Flujo } from '../shared/flujo.ts'
+import { leerFlujo, TIPOS, type Flujo, type Nodo } from '../shared/flujo.ts'
 
 const sinErrores = async (f: Flujo) => assert.equal(await comprobar(crearProyecto(f)), '')
 const con = (i: number, cambio: (f: Flujo) => void) => { const f = EJEMPLOS[i]!.crear(); cambio(f); return f }
@@ -13,11 +17,10 @@ test('los ejemplos, y entre ellos los ocho nodos, crean código con tipos correc
   await Promise.all([
     ...EJEMPLOS.map((e) => t.test(e.titulo, () => sinErrores(e.crear()))),
     t.test('vacío', () => sinErrores(vacio())),
-    t.test('variantes: IA decide, otros proveedores, significado, web y Drive completos', async () => {
+    t.test('variantes: IA decide, otros proveedores, web y Drive completos', async () => {
       await sinErrores(con(0, (f) => {
         Object.assign(nodo(f, 'hay').config, { regla: 'ia', pregunta: '¿Está vacío?', proveedor: 'openai', modelo: 'm' })
         Object.assign(nodo(f, 'responder').config, { proveedor: 'google', modelo: 'm' })
-        nodo(f, 'buscar').config.modo = 'significado'
       }))
       await sinErrores(con(2, (f) => { nodo(f, 'web').config.permisoWeb = 'todo'; nodo(f, 'drive').config.permiso = 'todo' }))
     }),
@@ -35,6 +38,25 @@ test('el texto de un flujo no puede convertirse en código', async () => {
   assert.equal(await comprobar({ ...crearProyecto(f) }), '')
 })
 
+test('ningún campo de ningún nodo deja texto fuera de las comillas', () => {
+  for (const ataque of ['"+INYECTADO+"', '\\"+INYECTADO+"', '\n INYECTADO \r INYECTADO \u2028 INYECTADO \u2029 INYECTADO', '`${INYECTADO}`', '*/ INYECTADO']) {
+    for (const regla of ['contiene', 'igual', 'ia']) {
+      const flujos = EJEMPLOS.map((e) => e.crear())
+      for (const f of flujos) {
+        f.nombre = ataque
+        for (const n of f.nodos) {
+          n.nombre = `${ataque} ${n.id}`
+          for (const c of TIPOS[n.tipo].campos) if (c.tipo === 'texto' || c.tipo === 'parrafo') n.config[c.clave] = ataque
+          if (n.tipo === 'condicion') n.config.regla = regla
+        }
+        const codigo = crearGrafo(f)
+        assert.match(codigo, /INYECTADO/i)
+        assert.doesNotMatch(codigo.replace(/"(?:[^"\\\n]|\\.)*"|\/\/[^\n\r\u2028\u2029]*/g, ''), /INYECTADO/i, ataque)
+      }
+    }
+  }
+})
+
 test('LangSmith solo se activa si se pide y los permisos son mínimos', () => {
   const f = EJEMPLOS[2]!.crear()
   assert.match(crearProyecto(f)['.env.example']!, /^LANGSMITH_TRACING=false$/m)
@@ -45,4 +67,126 @@ test('LangSmith solo se activa si se pide y los permisos son mínimos', () => {
 
 test('un flujo incompleto no crea código', () => {
   assert.throws(() => crearProyecto(con(0, (f) => { f.conexiones.pop() })), /Conecta/)
+})
+
+type Resultado = { codigo: number; salida: string }
+
+/** Escribe el proyecto en una carpeta temporal y ejecuta Node, o git, dentro de ella. */
+async function enProyecto<T>(archivos: Record<string, string>, usar: (correr: (args: string[], entrada?: string, programa?: string) => Promise<Resultado>) => Promise<T>): Promise<T> {
+  await mkdir(path.join(RAIZ, '.cache'), { recursive: true })
+  const dir = await mkdtemp(path.join(RAIZ, '.cache', 'arranque-'))
+  try {
+    for (const [r, t] of Object.entries(archivos)) {
+      await mkdir(path.dirname(path.join(dir, r)), { recursive: true })
+      await writeFile(path.join(dir, r), t)
+    }
+    await writeFile(path.join(dir, 'registro.jsonl'), '')
+    // Sin las variables de LangSmith ni la configuración de git del equipo, que ocultarían un fallo.
+    const env = {
+      ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(LANGSMITH|LANGCHAIN|GIT)_/i.test(k))),
+      ANTHROPIC_API_KEY: 'x', REGISTRO: path.join(dir, 'registro.jsonl'), GUION: JSON.stringify([[{ type: 'text', text: 'SI' }], [{ type: 'text', text: 'respuesta del modelo' }]]),
+      GIT_CONFIG_GLOBAL: path.join(dir, 'nada'), GIT_CONFIG_NOSYSTEM: '1', XDG_CONFIG_HOME: dir,
+    }
+    return await usar((args, entrada = '', programa = process.execPath) => new Promise((listo) => {
+      const p = execFile(programa, args, { cwd: dir, env, timeout: 90_000 }, (error, salida, errores) => listo({ codigo: error ? 1 : 0, salida: salida + errores }))
+      p.stdin!.on('error', () => {})
+      // La respuesta se da cuando se pide, como haría una persona.
+      if (!entrada) p.stdin!.end()
+      else p.stdout!.on('data', (d: string) => { if (d.includes('¿Aprobar?')) p.stdin!.end(entrada) })
+    }))
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 })
+  }
+}
+
+const pieza = (id: string, tipo: Nodo['tipo'], config: Nodo['config']) => ({ id, tipo, nombre: `N ${id}`, x: 0, y: 0, config, notas: '' })
+/** Une las piezas en orden. Las dos salidas de una condición o aprobación siguen por el mismo camino, salvo «no», que va al último Fin. */
+function cadena(nombre: string, piezas: ReturnType<typeof pieza>[]): Flujo {
+  const otro = pieza('otro_fin', 'fin', { resultado: 'camino del no' })
+  return leerFlujo({
+    version: 1, id: 'prueba', nombre, langsmith: false, nodos: [...piezas, otro],
+    conexiones: piezas.slice(0, -1).flatMap((n, i) => (n.tipo === 'condicion' || n.tipo === 'aprobacion'
+      ? [{ desde: n.id, salida: 'si', hasta: piezas[i + 1]!.id }, { desde: n.id, salida: 'no', hasta: 'otro_fin' }]
+      : [{ desde: n.id, salida: 'salida', hasta: piezas[i + 1]!.id }])),
+  })
+}
+const RESERVADOS = () => cadena('Reservados', [
+  pieza('entrada', 'inicio', {}), pieza('anterior', 'prompt', { texto: '1:{{entrada}}' }), pieza('salidas', 'prompt', { texto: '2:{{N anterior}}' }),
+  pieza('ruta', 'condicion', { regla: 'contiene', valor: 'HOLA' }), pieza('constructor', 'prompt', { texto: '3:{{ n SALIDAS }}' }), pieza('fin', 'fin', { resultado: '{{N constructor}}|{{N ruta}}|{{N entrada}}|{{entrada}}' }),
+])
+
+test('los proyectos creados arrancan', { concurrency: true }, async (t) => {
+  const locales = () => cadena('Locales', [
+    pieza('inicio', 'inicio', {}), pieza('p', 'prompt', { texto: 'gatos {{entrada}}' }),
+    pieza('c1', 'condicion', { regla: 'contiene', valor: 'GATOS' }), pieza('c2', 'condicion', { texto: '{{entrada}}', regla: 'igual', valor: 'Hola' }), pieza('c3', 'condicion', { texto: '{{N d}}', regla: 'vacio' }),
+    pieza('d', 'documentos', { carpeta: 'mis docs/ñ', maximo: 1 }), pieza('a', 'aprobacion', { mensaje: 'Revisa {{N d}}' }), pieza('fin', 'fin', { resultado: 'FIN {{N d}}' }),
+  ])
+  const documentos = { 'mis docs/ñ/a.md': 'Los gatos duermen.' }
+  await Promise.all([
+    t.test('nodos sin servicios externos, con aprobación', () => enProyecto({ ...crearProyecto(locales()), ...documentos }, async (correr) => {
+      const si = await correr(['src/index.ts', 'hola'], 'si\n')
+      assert.equal(si.codigo, 0, si.salida)
+      assert.match(si.salida, /Revisa \[a\.md\]\nLos gatos duermen\./)
+      assert.match(si.salida, /FIN \[a\.md\]\nLos gatos duermen\.\s*$/)
+      assert.match((await correr(['src/index.ts', 'hola'], 'no\n')).salida, /camino del no\s*$/)
+      assert.match((await correr(['src/index.ts', 'adios'])).salida, /camino del no\s*$/)
+    })),
+    t.test('modelo y condición con IA, con la red simulada', () => enProyecto(crearProyecto(cadena('Modelo', [
+      pieza('inicio', 'inicio', {}), pieza('c', 'condicion', { regla: 'ia', pregunta: '¿Es un saludo?' }), pieza('m', 'modelo', {}), pieza('fin', 'fin', {}),
+    ])), async (correr) => {
+      const r = await correr(['--import', pathToFileURL(path.join(RAIZ, 'tests/simulador.mjs')).href, 'src/index.ts', 'hola'])
+      assert.equal(r.codigo, 0, r.salida)
+      assert.match(r.salida, /respuesta del modelo\s*$/)
+    })),
+    t.test('ids que chocan con nombres internos', () => enProyecto(crearProyecto(RESERVADOS()), async (correr) => {
+      const r = await correr(['src/index.ts', 'hola'])
+      assert.equal(r.codigo, 0, r.salida)
+      assert.match(r.salida, /3:2:1:hola\|sí\|hola\|hola\s*$/)
+    })),
+    t.test('los ids que chocan pasan los tipos', () => sinErrores(RESERVADOS())),
+    ...(['anthropic', 'openai', 'google'] as const).map((proveedor) => t.test(`carga con ${proveedor}`, () => enProyecto(crearProyecto(con(0, (f) => { nodo(f, 'responder').config.proveedor = proveedor })), async (correr) => {
+      const r = await correr(['--input-type=module', '-e', "import('./src/grafo.ts').then((g) => console.log(typeof g.grafo.invoke))"])
+      assert.equal(r.salida.trim(), 'function')
+    }))),
+  ])
+})
+
+test('un nombre no puede apagar la comprobación de tipos', async () => {
+  const f = con(0, (x) => { x.nombre = '@ts-nocheck'; nodo(x, 'fin').nombre = '@ts-ignore'; nodo(x, 'sin_datos').nombre = '@ts-expect-error' })
+  assert.equal(await comprobar(crearProyecto(f)), '')
+  assert.match(await comprobar(crearProyecto(f, { fin: 'async function paso_fin(estado: EstadoFlujo) { const n: number = estado.entrada; return contenido("fin", String(n)) }' })), /TS2322/)
+})
+
+test('git no incluye claves ni sesiones, y el proyecto creado no contiene ninguna', async () => {
+  const claves = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_CLIENT_SECRET', 'LANGSMITH_API_KEY']
+  const previas = claves.map((k) => process.env[k])
+  for (const k of claves) process.env[k] = 'clave-secreta'
+  let archivos: Record<string, string>[]
+  try {
+    archivos = EJEMPLOS.map((e) => crearProyecto({ ...e.crear(), langsmith: true }))
+  } finally {
+    claves.forEach((k, i) => { if (previas[i] === undefined) delete process.env[k]; else process.env[k] = previas[i] })
+  }
+  for (const a of archivos) {
+    assert.ok(!JSON.stringify(a).includes('clave-secreta'))
+    for (const linea of a['.env.example']!.split('\n').filter((l) => /KEY|SECRET|CLIENT_ID|TOKEN/.test(l))) assert.match(linea, /^[A-Z_]+=$/)
+  }
+  await enProyecto({ ...archivos[1]!, '.env': 'ANTHROPIC_API_KEY=clave-secreta', '.credenciales/google.json': 'clave-secreta', '.respaldo/x/a.ts': '', '.indice/a.json': '' }, async (correr) => {
+    assert.equal((await correr(['init', '-q'], '', 'git')).codigo, 0)
+    const r = await correr(['ls-files', '--others', '--exclude-standard'], '', 'git')
+    assert.equal(r.codigo, 0, r.salida)
+    const incluidos = r.salida.trim().split('\n')
+    assert.ok(incluidos.includes('src/grafo.ts') && incluidos.includes('.env.example'), r.salida)
+    assert.deepEqual(incluidos.filter((x) => /^\.(env$|credenciales|respaldo|indice)/.test(x)), [])
+  })
+})
+
+test('con LangSmith apagado, la configuración creada no activa las trazas', async () => {
+  const mirar = "import('@langchain/core/callbacks/manager').then(async ({ CallbackManager }) => console.log((await CallbackManager.configure())?.handlers.some((h) => h.name === 'langchain_tracer') ?? false))"
+  for (const langsmith of [false, true]) {
+    const archivos = crearProyecto({ ...vacio(), langsmith })
+    await enProyecto({ ...archivos, '.env': archivos['.env.example']! }, async (correr) => {
+      assert.equal((await correr(['--env-file-if-exists=.env', '--input-type=module', '-e', mirar])).salida.trim(), String(langsmith))
+    })
+  }
 })

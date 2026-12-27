@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { Aviso, leerFlujo, nombreArchivo, revisarFlujo } from '../shared/flujo.ts'
+import { Aviso, leerFlujo, nombreArchivo, revisarFlujo, type Flujo } from '../shared/flujo.ts'
 import { crearProyecto, RAIZ } from './codigo.ts'
 import { dibujar, elegirIA, programar, type IA } from './ia.ts'
-import { comprobar, guardarProyecto } from './proyecto.ts'
+import { comprobar, escribirEntero, guardarProyecto } from './proyecto.ts'
 
 type Opciones = { ia?: IA; datos?: string; estaticos?: (p: IncomingMessage, r: ServerResponse) => void }
 
@@ -15,14 +15,34 @@ async function leerCuerpo(p: IncomingMessage): Promise<Record<string, unknown>> 
   let total = 0
   for await (const parte of p) {
     total += (parte as Buffer).length
-    if (total > 2_000_000) throw new Aviso('El flujo es demasiado grande.')
-    partes.push(parte as Buffer)
+    // Se sigue leyendo sin guardar: cortar aquí cerraría la conexión antes de poder avisar.
+    if (total <= 2_000_000) partes.push(parte as Buffer)
   }
+  if (total > 2_000_000) throw new Aviso('El flujo es demasiado grande.')
   try {
     const dato: unknown = JSON.parse(Buffer.concat(partes).toString('utf8'))
     if (dato && typeof dato === 'object') return dato as Record<string, unknown>
   } catch { /* se avisa abajo */ }
   throw new Aviso('La petición no tiene el formato esperado.')
+}
+
+async function leerGuardado(archivo: string): Promise<Flujo> {
+  const t = await readFile(archivo, 'utf8').catch(() => { throw new Aviso('Ese flujo ya no existe.') })
+  try {
+    return leerFlujo(JSON.parse(t))
+  } catch (error) {
+    throw new Aviso(`El archivo ${path.basename(archivo)} está dañado.${error instanceof Aviso ? ` ${error.message}` : ''}`)
+  }
+}
+
+/** Dice si falta `dist/` o si el código del editor cambió después. Mira también las carpetas, que cambian al borrar un archivo. */
+export async function hayQueConstruir(raiz: string): Promise<boolean> {
+  const hecho = await stat(path.join(raiz, 'dist', 'index.html')).catch(() => null)
+  if (!hecho) return true
+  const rutas = ['vite.config.ts']
+  for (const d of ['web', 'shared']) rutas.push(d, ...(await readdir(path.join(raiz, d), { recursive: true })).map((r) => path.join(d, r)))
+  const fechas = await Promise.all(rutas.map(async (r) => (await stat(path.join(raiz, r))).mtimeMs))
+  return fechas.some((x) => x > hecho.mtimeMs)
 }
 
 const TIPOS_ARCHIVO: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' }
@@ -49,14 +69,11 @@ export function crearServidor({ ia, datos = RAIZ, estaticos = (p, r) => void ser
   async function api(p: IncomingMessage, ruta: string, senal: AbortSignal): Promise<unknown> {
     if (p.method === 'GET' && ruta === '/api/estado') return { ia: ia?.nombre ?? null }
     if (p.method === 'GET' && ruta === '/api/flujos') {
-      const archivos = (await readdir(flujos).catch(() => [])).filter((a) => a.endsWith('.json'))
-      return Promise.all(archivos.map(async (a) => ({ archivo: a.slice(0, -5), nombre: await readFile(path.join(flujos, a), 'utf8').then((t) => String(JSON.parse(t).nombre)).catch(() => a) })))
+      const archivos = (await readdir(flujos).catch(() => [])).filter((a) => /^[a-z0-9-]+\.json$/.test(a))
+      return Promise.all(archivos.map(async (a) => ({ archivo: a.slice(0, -5), nombre: await leerGuardado(path.join(flujos, a)).then((f) => f.nombre).catch(() => a.slice(0, -5)) })))
     }
     const uno = ruta.match(/^\/api\/flujos\/([a-z0-9-]+)$/)
-    if (p.method === 'GET' && uno) {
-      const t = await readFile(path.join(flujos, `${uno[1]}.json`), 'utf8').catch(() => { throw new Aviso('Ese flujo ya no existe.') })
-      return leerFlujo(JSON.parse(t))
-    }
+    if (p.method === 'GET' && uno) return leerGuardado(path.join(flujos, `${uno[1]}.json`))
     if (p.method !== 'POST') return undefined
     const cuerpo = await leerCuerpo(p)
     const flujo = leerFlujo(cuerpo.flujo)
@@ -65,9 +82,9 @@ export function crearServidor({ ia, datos = RAIZ, estaticos = (p, r) => void ser
       const nombre = nombreArchivo(flujo.nombre)
       if (!nombre) throw new Aviso('Ponle un nombre al flujo.')
       const destino = path.join(flujos, `${nombre}.json`)
-      if (existsSync(destino) && JSON.parse(await readFile(destino, 'utf8')).id !== flujo.id) throw new Aviso('Otro flujo guardado ya usa ese nombre. Cambia el nombre de este.')
+      if (existsSync(destino) && (await leerGuardado(destino)).id !== flujo.id) throw new Aviso('Otro flujo guardado ya usa ese nombre. Cambia el nombre de este.')
       await mkdir(flujos, { recursive: true })
-      await writeFile(destino, `${JSON.stringify(flujo, null, 2)}\n`)
+      await escribirEntero(destino, `${JSON.stringify(flujo, null, 2)}\n`)
       return { archivo: nombre }
     }
     if (ruta === '/api/dibujar') {
@@ -87,7 +104,7 @@ export function crearServidor({ ia, datos = RAIZ, estaticos = (p, r) => void ser
         const errores = await comprobar(archivos)
         if (errores) throw new Error(`El código creado tiene errores:\n${errores}`)
       }
-      return { ...(await guardarProyecto(flujo, archivos, cuerpo.confirmar === true, proyectos)), resumen, codigo: archivos['src/grafo.ts'] }
+      return { ...(await guardarProyecto(flujo, archivos, cuerpo.confirmar === true, proyectos, senal)), resumen, codigo: archivos['src/grafo.ts'] }
     }
     return undefined
   }
@@ -97,19 +114,23 @@ export function crearServidor({ ia, datos = RAIZ, estaticos = (p, r) => void ser
     // Solo este equipo y solo esta página: otra web abierta en el navegador no puede usar la API.
     const host = p.headers.host ?? ''
     if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) return void r.writeHead(403).end()
+    // `new URL` falla con direcciones como «//», y un error sin capturar aquí detendría el servidor.
+    if (!URL.canParse(p.url ?? '/', 'http://x')) return void r.writeHead(400).end()
     const ruta = new URL(p.url ?? '/', 'http://x').pathname
     if (!ruta.startsWith('/api/')) return estaticos(p, r)
     const responder = (codigo: number, dato: unknown) => {
       if (!r.destroyed) r.writeHead(codigo, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(dato))
     }
-    if (p.method !== 'GET' && (p.headers.origin !== `http://${host}` || !p.headers['content-type']?.startsWith('application/json'))) return responder(403, { error: 'Petición no permitida.' })
+    const { origin, 'content-type': tipo, 'sec-fetch-site': sitio = 'none' } = p.headers
+    const deOtraWeb = (origin !== undefined && origin !== `http://${host}`) || !['none', 'same-origin'].includes(String(sitio))
+    if (deOtraWeb || (p.method !== 'GET' && (!origin || !tipo?.startsWith('application/json')))) return responder(403, { error: 'Petición no permitida.' })
     const corte = new AbortController()
     r.on('close', () => { if (!r.writableFinished) corte.abort() })
     try {
       const dato = await api(p, ruta, corte.signal)
       responder(dato === undefined ? 404 : 200, dato ?? { error: 'No existe.' })
     } catch (error) {
-      if (corte.signal.aborted) return
+      if (corte.signal.aborted || p.errored) return
       if (error instanceof Aviso) return responder(400, { error: error.message })
       console.error(error)
       responder(500, { error: 'Algo falló en FlowSketch. El detalle está en la terminal.' })
@@ -123,6 +144,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const { createServer: crearVite } = await import('vite')
     const vite = await crearVite({ server: { middlewareMode: true }, appType: 'spa' })
     estaticos = (p, r) => vite.middlewares(p, r)
+  } else if (await hayQueConstruir(RAIZ)) {
+    console.log('Preparando el editor…')
+    const { build } = await import('vite')
+    await build({ root: path.join(RAIZ, 'web'), configFile: path.join(RAIZ, 'vite.config.ts'), logLevel: 'warn' })
   }
   const puerto = Number(process.env.PORT ?? 5180)
   const ia = elegirIA()

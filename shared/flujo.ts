@@ -70,10 +70,6 @@ export const TIPOS: Record<Tipo, Definicion> = {
       { clave: 'carpeta', etiqueta: 'Carpeta', tipo: 'texto', defecto: 'documentos', ayuda: 'Dentro del proyecto creado.' },
       { clave: 'consulta', etiqueta: 'Qué buscar', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true },
       { clave: 'maximo', etiqueta: 'Fragmentos', tipo: 'numero', defecto: 5, min: 1, max: 20 },
-      {
-        clave: 'modo', etiqueta: 'Tipo de búsqueda', tipo: 'opcion', defecto: 'palabras',
-        opciones: [['palabras', 'Por palabras: local y sin clave'], ['significado', 'Por significado: envía el texto a OpenAI']],
-      },
     ],
   },
   herramienta: {
@@ -199,7 +195,8 @@ export function leerFlujo(dato: unknown): Flujo {
   return { version: 1, id, nombre: texto(f.nombre, 'El nombre del flujo', 80).trim(), langsmith: f.langsmith === true, nodos, conexiones }
 }
 
-export const REFERENCIA = /\{\{\s*([^{}]+?)\s*\}\}/g
+// Cada parte empieza y acaba en un carácter que no es espacio: así un texto con miles de espacios no la hace lenta.
+export const REFERENCIA = /\{\{\s*([^\s{}](?:[^{}]*[^\s{}])?)\s*\}\}/g
 const igual = (s: string) => s.trim().toLocaleLowerCase('es')
 
 /** Lo que falta para poder crear el código. Una lista vacía significa que el flujo está listo. */
@@ -250,7 +247,7 @@ export function revisarFlujo(f: Flujo): Problema[] {
   return p
 }
 
-const carpetaValida = (c: string) => /^[^\\:*?"<>|\0]+$/.test(c) && !c.startsWith('/') && !c.split('/').some((s) => s === '..' || s.startsWith('.'))
+const carpetaValida = (c: string) => /^[^\\:*?"<>|\x00-\x1f]+$/.test(c) && !c.startsWith('/') && !c.split('/').some((s) => s === '..' || s.startsWith('.'))
 
 /** El nombre de carpeta de un flujo: minúsculas, sin acentos y sin nada que un sistema de archivos interprete. */
 export function nombreArchivo(nombre: string): string {
@@ -260,10 +257,11 @@ export function nombreArchivo(nombre: string): string {
 
 /** Traduce {{Nombre del nodo}} al id que usa el código. */
 export function traducirReferencias(t: string, nodos: Nodo[]): string {
+  const ids = new Map(nodos.map((n) => [igual(n.nombre), n.id]))
   return t.replace(REFERENCIA, (todo, ref: string) => {
-    if (['entrada', 'anterior'].includes(igual(ref))) return `{{${igual(ref)}}}`
-    const n = nodos.find((x) => igual(x.nombre) === igual(ref))
-    return n ? `{{${n.id}}}` : todo
+    const nombre = igual(ref)
+    if (['entrada', 'anterior'].includes(nombre)) return `{{${nombre}}}`
+    return ids.has(nombre) ? `{{${ids.get(nombre)}}}` : todo
   })
 }
 
