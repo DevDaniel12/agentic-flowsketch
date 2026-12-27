@@ -58,16 +58,19 @@ test('singular y plural coinciden, y las palabras distintas no', () => {
 
 test('la segunda ejecución solo lee lo nuevo o cambiado y olvida lo borrado', async (t) => {
   const p = await proyecto(t, { 'documentos/a.md': 'El gato duerme.', 'documentos/sub/b.pdf': pdf('Un perro ladra'), 'documentos/c.txt': 'El loro habla.' })
+  const ruta = path.join(p.dir, 'documentos/a.md')
+  const fecha = new Date('2026-01-02T03:04:05Z')
+  await fs.utimes(ruta, fecha, fecha)
   assert.deepEqual(await leidos(() => p.buscar('gato')), ['a.md', 'b.pdf', 'c.txt'])
   assert.deepEqual(await leidos(async () => assert.match(await p.buscar('perros'), /\[sub\/b\.pdf\]\nUn perro/)), [])
 
   // Mismo tamaño y misma fecha de modificación: el contenido nuevo se nota igual.
-  const ruta = path.join(p.dir, 'documentos/a.md')
   const antes = await fs.stat(ruta)
   await esperar(30)
   await p.poner('documentos/a.md', 'El pato duerme.')
-  await fs.utimes(ruta, antes.atime, antes.mtime)
-  assert.equal((await fs.stat(ruta)).size, antes.size)
+  await fs.utimes(ruta, fecha, fecha)
+  const despues = await fs.stat(ruta)
+  assert.deepEqual([despues.size, despues.mtimeMs], [antes.size, antes.mtimeMs])
   assert.deepEqual(await leidos(async () => assert.match(await p.buscar('pato'), /pato/)), ['a.md'])
   assert.equal(await p.buscar('gato'), '')
 
@@ -120,6 +123,33 @@ test('nodos y procesos en paralelo no se pisan ni corrompen el índice', async (
   for (const { stdout } of salidas) assert.equal(stdout.trim(), '[3.md],[5.md]')
   assert.equal((await p.indices()).length, 2, 'quedaron archivos temporales')
   assert.deepEqual(await leidos(() => Promise.all([p.buscar('x', 'uno'), p.buscar('x', 'dos')])), [])
+})
+
+test('una escritura cortada a medias no daña el índice, y cada una usa su propio archivo', async (t) => {
+  const p = await proyecto(t, { 'documentos/a.md': 'El gato.' })
+  await p.buscar('gato')
+  const antes = await p.indices()
+  const bueno = await fs.readFile(antes[0]!, 'utf8')
+  await p.poner('documentos/b.md', 'Un perro.')
+  const avisos = mock.method(console, 'warn', () => {})
+  const original = fs.writeFile
+  const rutas: string[] = []
+  const corte = mock.method(fs, 'writeFile', async (ruta: string, texto: string) => {
+    rutas.push(ruta)
+    await original(ruta, texto.slice(0, 9))
+    throw new Error('disco lleno')
+  })
+  syncBuiltinESMExports()
+  try {
+    for (let i = 0; i < 2; i++) assert.match(await p.buscar('perro'), /perro/)
+  } finally {
+    corte.mock.restore()
+    syncBuiltinESMExports()
+    avisos.mock.restore()
+  }
+  assert.equal(new Set(rutas).size, 2)
+  assert.deepEqual(await p.indices(), antes)
+  assert.equal(await fs.readFile(antes[0]!, 'utf8'), bueno)
 })
 
 test('si el índice no se puede guardar, la búsqueda responde igual', async (t) => {
@@ -187,6 +217,10 @@ test('la terminal de un proyecto creado', { concurrency: 4 }, async (t) => {
       assert.equal(r.pregunta, 'hola\nsegunda', r.salida)
       assert.match(r.salida, /Descartaste la respuesta/)
     }),
+    ...['no, así no\n', 'si\nno\n', '\n'].map((respuesta) => t.test(`${JSON.stringify(respuesta)} no aprueba`, async (t) => {
+      const r = await terminal(t, [[PIDE, 'hola\n'], [APRUEBA, respuesta]])
+      assert.match(r.salida, /Descartaste la respuesta/)
+    })),
     t.test('Ctrl+C en la pregunta detiene el flujo', async (t) => {
       const r = await terminal(t, [[PIDE, 'hol\x03']], true)
       assert.equal(r.codigo, 130, r.salida)
