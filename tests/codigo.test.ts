@@ -13,7 +13,7 @@ const sinErrores = async (f: Flujo) => assert.equal(await comprobar(crearProyect
 const con = (i: number, cambio: (f: Flujo) => void) => { const f = EJEMPLOS[i]!.crear(); cambio(f); return f }
 const nodo = (f: Flujo, id: string) => f.nodos.find((n) => n.id === id)!
 
-test('los ejemplos, y entre ellos los ocho nodos, crean código con tipos correctos', { concurrency: true }, async (t) => {
+test('los ejemplos, y entre ellos todos los tipos de nodo menos Prompt, crean código con tipos correctos', { concurrency: true }, async (t) => {
   await Promise.all([
     ...EJEMPLOS.map((e) => t.test(e.titulo, () => sinErrores(e.crear()))),
     t.test('vacío', () => sinErrores(vacio())),
@@ -46,7 +46,7 @@ test('ningún campo de ningún nodo deja texto fuera de las comillas', () => {
         f.nombre = ataque
         for (const n of f.nodos) {
           n.nombre = `${ataque} ${n.id}`
-          for (const c of TIPOS[n.tipo].campos) if (c.tipo === 'texto' || c.tipo === 'parrafo') n.config[c.clave] = ataque
+          for (const c of TIPOS[n.tipo].campos) if (c.tipo === 'texto' || c.tipo === 'parrafo') n.config[c.clave] = ataque; else if (c.clave === 'rutas') n.config[c.clave] = `${ataque}\n${ataque} 2\n${ataque} 3`
           if (n.tipo === 'condicion') n.config.regla = regla
         }
         const codigo = crearGrafo(f)

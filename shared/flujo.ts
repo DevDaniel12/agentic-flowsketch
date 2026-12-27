@@ -251,6 +251,121 @@ export function leerFlujo(dato: unknown): Flujo {
 export const REFERENCIA = /\{\{\s*([^\s{}](?:[^{}]*[^\s{}])?)\s*\}\}/g
 const igual = (s: string) => s.trim().toLocaleLowerCase('es')
 
+const RESERVADOS = ['entrada', 'anterior', 'tarea']
+/** Los nodos que pueden recibir tareas de un orquestador. */
+const TRABAJADORES: Tipo[] = ['prompt', 'modelo', 'documentos', 'herramienta']
+
+const recorrer = (desde: string[], pasos: (id: string) => string[]): Set<string> => {
+  const visto = new Set(desde)
+  for (const id of visto) for (const s of pasos(id)) visto.add(s)
+  return visto
+}
+
+/** Recorre el flujo desde el Inicio. `orden` pone cada nodo detrás de los que llevan a él, y `vueltas` son las conexiones que regresan a un nodo anterior. */
+function recorrido(f: Flujo): { orden: string[]; vueltas: Set<Conexion> } {
+  const orden: string[] = []
+  const vueltas = new Set<Conexion>()
+  const abiertos = new Set<string>()
+  const vistos = new Set<string>()
+  const visitar = (id: string) => {
+    vistos.add(id)
+    abiertos.add(id)
+    for (const c of f.conexiones.filter((x) => x.desde === id).reverse()) {
+      if (abiertos.has(c.hasta)) vueltas.add(c)
+      else if (!vistos.has(c.hasta)) visitar(c.hasta)
+    }
+    abiertos.delete(id)
+    orden.unshift(id)
+  }
+  for (const n of f.nodos) if (n.tipo === 'inicio' && !vistos.has(n.id)) visitar(n.id)
+  return { orden, vueltas }
+}
+
+/**
+ * Qué nodos pueden estar en marcha a la vez, sin suponer cuánto tarda cada uno.
+ * - `aLaVez`: para cada nodo, los que pueden coincidir con él. Un nodo coincide consigo mismo si se ejecutaría dos veces.
+ * - `esperas`: para cada Unir, los nodos donde puede haber un camino que todavía va a llegar.
+ * - `alcanza`: para cada nodo, a cuáles se llega desde él.
+ */
+export function analizarCaminos(f: Flujo): { aLaVez: Map<string, Set<string>>; esperas: Map<string, string[]>; alcanza: Map<string, Set<string>> } {
+  const nodos = new Map(f.nodos.map((n) => [n.id, n]))
+  const { orden, vueltas } = recorrido(f)
+  const siguientes = new Map(f.nodos.map((n) => [n.id, f.conexiones.filter((c) => c.desde === n.id)]))
+  const llegar = (id: string, conexiones: (id: string) => Conexion[]) => recorrer(conexiones(id).map((c) => c.hasta), (x) => conexiones(x).map((c) => c.hasta))
+  const alcanza = new Map(f.nodos.map((n) => [n.id, llegar(n.id, (id) => siguientes.get(id)!)]))
+  // Una vuelta de bucle regresa a un nodo por el que ya se pasó siempre. Si se podía llegar sin pasar por él, no es una vuelta.
+  const inicios = f.nodos.filter((n) => n.tipo === 'inicio').map((n) => n.id)
+  const bucle = new Set([...vueltas].filter((c) => !recorrer(inicios.filter((id) => id !== c.hasta), (id) => siguientes.get(id)!.map((x) => x.hasta).filter((h) => h !== c.hasta)).has(c.desde)))
+  const adelante = new Map(f.nodos.map((n) => [n.id, llegar(n.id, (id) => siguientes.get(id)!.filter((c) => !bucle.has(c)))]))
+  const esUnir = (id: string) => nodos.get(id)!.tipo === 'unir'
+  // Si dos Unir coinciden dentro de un bucle, el de delante no hace esperar al de atrás: solo volvería a él en otra vuelta.
+  const retiene = (id: string, unir: string) => id !== unir && alcanza.get(id)!.has(unir) && !(esUnir(id) && adelante.get(unir)!.has(id) && !adelante.get(id)!.has(unir))
+
+  const aLaVez = new Map(f.nodos.map((n) => [n.id, new Set<string>()]))
+  const pares: [string, string][] = []
+  const anotar = (a: string, b: string) => {
+    if ((a === b && esUnir(a)) || aLaVez.get(a)!.has(b)) return
+    aLaVez.get(a)!.add(b)
+    aLaVez.get(b)!.add(a)
+    pares.push([a, b])
+  }
+  for (const id of orden) {
+    const n = nodos.get(id)!
+    const repite = n.tipo === 'orquestador'
+    // Un orquestador con una sola tarea no pone a nadie a trabajar a la vez.
+    const juntos = repite && n.config.maximo === 1 ? [] : siguientes.get(id)!.filter((c) => admiteVarias(c.salida)).map((c) => c.hasta)
+    juntos.forEach((a, i) => juntos.slice(repite ? i : i + 1).forEach((b) => anotar(a, b)))
+  }
+  for (const [a, b] of pares) for (const [mueve, queda] of [[a, b], [b, a]] as const) {
+    if (!esUnir(mueve) || !retiene(queda, mueve)) for (const c of siguientes.get(mueve)!) anotar(c.hasta, queda)
+  }
+  const esperas = new Map(f.nodos.filter((n) => n.tipo === 'unir').map((n) => [n.id, [...aLaVez.get(n.id)!].filter((id) => retiene(id, n.id))]))
+  return { aLaVez, esperas, alcanza }
+}
+
+/** Los diseños que se ejecutarían mal: nodos repetidos, esperas sin fin, tareas sin recoger y datos que aún no existen. */
+function revisarCaminos(f: Flujo): Problema[] {
+  const p: Problema[] = []
+  const nodos = new Map(f.nodos.map((n) => [n.id, n]))
+  const nombre = (id: string) => `«${nodos.get(id)!.nombre}»`
+  const { aLaVez, esperas, alcanza } = analizarCaminos(f)
+  const entradas = (id: string) => f.conexiones.filter((c) => c.hasta === id)
+  const trabaja = new Set(f.conexiones.filter((c) => nodos.get(c.desde)!.tipo === 'orquestador').map((c) => c.hasta))
+
+  for (const id of trabaja) {
+    const jefe = nombre(entradas(id).find((c) => nodos.get(c.desde)!.tipo === 'orquestador')!.desde)
+    const salen = f.conexiones.filter((c) => c.desde === id)
+    if (!TRABAJADORES.includes(nodos.get(id)!.tipo)) p.push({ nodo: id, mensaje: `${nombre(id)} no puede recibir tareas de ${jefe}. Conecta ahí un nodo Prompt, Modelo, Documentos o Herramienta.` })
+    else if (salen.length > 1 || salen.some((c) => nodos.get(c.hasta)!.tipo !== 'unir')) p.push({ nodo: id, mensaje: `${nombre(id)} recibe tareas de ${jefe}: conéctalo directamente a un nodo Unir, y solo a él.` })
+    if (entradas(id).some((c) => nodos.get(c.desde)!.tipo !== 'orquestador')) p.push({ nodo: id, mensaje: `${nombre(id)} recibe tareas de ${jefe}: quita sus otras conexiones de entrada.` })
+  }
+
+  const dobles = f.nodos.map((n) => n.id).filter((id) => aLaVez.get(id)!.has(id))
+  // Lo que va detrás de un nodo repetido también se repite: basta con señalar el primero.
+  const primeros = dobles.filter((id) => entradas(id).some((c) => !dobles.includes(c.desde) && aLaVez.get(id)!.has(c.desde)))
+  for (const id of primeros.length || p.length ? primeros : dobles) if (!trabaja.has(id)) p.push({ nodo: id, mensaje: `${nombre(id)} se ejecutaría dos veces, porque le llegan caminos que trabajan a la vez. Antes de él, usa un nodo Unir.` })
+
+  const espera = (id: string) => esperas.get(id)!.filter((e) => esperas.has(e))
+  for (const id of esperas.keys()) if (recorrer(espera(id), espera).has(id)) p.push({ nodo: id, mensaje: `${nombre(id)} y otro nodo Unir se esperarían el uno al otro. Junta sus caminos en un solo nodo Unir.` })
+
+  const web = f.nodos.filter((n) => n.tipo === 'herramienta' && n.config.servicio === 'web').map((n) => n.id)
+  web.forEach((a, i) => {
+    if (trabaja.has(a) && aLaVez.get(a)!.has(a)) p.push({ nodo: a, mensaje: `${nombre(a)} haría varias tareas a la vez y solo hay un navegador. Deja en 1 las tareas como máximo o usa otro nodo.` })
+    for (const b of web.slice(i + 1)) if (aLaVez.get(a)!.has(b)) p.push({ nodo: b, mensaje: `${nombre(a)} y ${nombre(b)} usarían a la vez el mismo navegador. Pon uno detrás de otro.` })
+  })
+
+  const ids = new Map(f.nodos.map((n) => [igual(n.nombre), n.id]))
+  for (const n of f.nodos) {
+    const usadas = new Set(camposVisibles(n).filter((c) => c.plantilla).flatMap((c) => [...String(n.config[c.clave] ?? '').matchAll(REFERENCIA)].map(([, ref]) => igual(ref!))))
+    if (usadas.has('tarea') && !trabaja.has(n.id)) p.push({ nodo: n.id, mensaje: `«${n.nombre}» usa {{tarea}}, que solo existe en los nodos conectados a un Orquestador.` })
+    for (const ref of usadas) {
+      const id = RESERVADOS.includes(ref) ? undefined : ids.get(ref)
+      if (id && id !== n.id && aLaVez.get(n.id)!.has(id) && !alcanza.get(id)!.has(n.id)) p.push({ nodo: n.id, mensaje: `«${n.nombre}» usa {{${nodos.get(id)!.nombre}}}, que trabaja a la vez y aún no tiene resultado. Úsalo después de un nodo Unir.` })
+    }
+  }
+  return p
+}
+
 /** Lo que falta para poder crear el código. Una lista vacía significa que el flujo está listo. */
 export function revisarFlujo(f: Flujo): Problema[] {
   const p: Problema[] = []
@@ -264,29 +379,29 @@ export function revisarFlujo(f: Flujo): Problema[] {
 
   for (const n of f.nodos) {
     if (!n.nombre) p.push({ nodo: n.id, mensaje: 'Un nodo no tiene nombre.' })
-    else if (/[{}\r\n]/.test(n.nombre) || ['entrada', 'anterior'].includes(igual(n.nombre))) p.push({ nodo: n.id, mensaje: `«${n.nombre}» no puede usarse como nombre.` })
+    else if (/[{}\r\n]/.test(n.nombre) || RESERVADOS.includes(igual(n.nombre))) p.push({ nodo: n.id, mensaje: `«${n.nombre}» no puede usarse como nombre.` })
     else if (nombres.get(igual(n.nombre))! > 1) p.push({ nodo: n.id, mensaje: `Hay más de un nodo llamado «${n.nombre}».` })
     for (const [salida, etiqueta] of salidasDe(n)) {
       const total = f.conexiones.filter((c) => c.desde === n.id && c.salida === salida).length
       const cual = etiqueta ? `la salida «${etiqueta}» de «${n.nombre}»` : `la salida de «${n.nombre}»`
       if (total === 0) p.push({ nodo: n.id, mensaje: `Conecta ${cual}.` })
-      if (total > 1) p.push({ nodo: n.id, mensaje: `Deja una sola conexión en ${cual}.` })
+      if (total > 1 && !admiteVarias(salida)) p.push({ nodo: n.id, mensaje: `Deja una sola conexión en ${cual}.` })
     }
     for (const c of camposVisibles(n)) {
       const valor = String(n.config[c.clave] ?? '')
       if (!c.opcional && !valor.trim()) p.push({ nodo: n.id, mensaje: `Completa «${c.etiqueta}» en «${n.nombre}».` })
       if (c.plantilla) for (const [, ref] of valor.matchAll(REFERENCIA)) {
-        if (!['entrada', 'anterior'].includes(igual(ref!)) && !nombres.has(igual(ref!))) p.push({ nodo: n.id, mensaje: `«${n.nombre}» usa {{${ref}}}, que no existe.` })
+        if (!RESERVADOS.includes(igual(ref!)) && !nombres.has(igual(ref!))) p.push({ nodo: n.id, mensaje: `«${n.nombre}» usa {{${ref}}}, que no existe.` })
       }
     }
+    if (n.tipo === 'rutas') {
+      const rutas = separarRutas(String(n.config.rutas))
+      if (rutas.length < 2 || rutas.length > MAX_RUTAS || new Set(rutas.map(igual)).size < rutas.length) p.push({ nodo: n.id, mensaje: `«${n.nombre}» necesita entre 2 y ${MAX_RUTAS} caminos con nombres distintos.` })
+    }
+    if (f.conexiones.some((c) => c.desde === n.id && !salidasDe(n).some(([s]) => s === c.salida))) p.push({ nodo: n.id, mensaje: `«${n.nombre}» tiene una conexión desde una salida que ya no existe. Bórrala.` })
     if (n.tipo === 'documentos') for (const o of separarOrigenes(String(n.config.origen))) { const mensaje = revisarOrigen(o); if (mensaje) p.push({ nodo: n.id, mensaje }) }
   }
 
-  const recorrer = (desde: string[], pasos: (id: string) => string[]) => {
-    const visto = new Set(desde)
-    for (const id of visto) for (const s of pasos(id)) visto.add(s)
-    return visto
-  }
   if (inicios.length === 1) {
     const alcanza = recorrer([inicios[0]!.id], (id) => f.conexiones.filter((c) => c.desde === id).map((c) => c.hasta))
     const termina = recorrer(f.nodos.filter((n) => n.tipo === 'fin').map((n) => n.id), (id) => f.conexiones.filter((c) => c.hasta === id).map((c) => c.desde))
@@ -295,7 +410,7 @@ export function revisarFlujo(f: Flujo): Problema[] {
       else if (!termina.has(n.id) && salidasDe(n).every(([s]) => f.conexiones.some((c) => c.desde === n.id && c.salida === s))) p.push({ nodo: n.id, mensaje: `Desde «${n.nombre}» nunca se llega a un Fin.` })
     }
   }
-  return p
+  return [...p, ...revisarCaminos(f)]
 }
 
 /** El nombre de carpeta de un flujo: minúsculas, sin acentos y sin nada que un sistema de archivos interprete. */
@@ -309,18 +424,17 @@ export function traducirReferencias(t: string, nodos: Nodo[]): string {
   const ids = new Map(nodos.map((n) => [igual(n.nombre), n.id]))
   return t.replace(REFERENCIA, (todo, ref: string) => {
     const nombre = igual(ref)
-    if (['entrada', 'anterior'].includes(nombre)) return `{{${nombre}}}`
+    if (RESERVADOS.includes(nombre)) return `{{${nombre}}}`
     return ids.has(nombre) ? `{{${ids.get(nombre)}}}` : todo
   })
 }
 
-/** Coloca los nodos de izquierda a derecha según su distancia al Inicio. `solo` limita cuáles se mueven. */
+/** Coloca los nodos de izquierda a derecha, cada uno detrás de los que llevan a él. Las vueltas van por debajo. `solo` limita cuáles se mueven. */
 export function ordenar(f: Flujo, solo?: Set<string>): Flujo {
-  const nivel = new Map<string, number>()
-  const cola = f.nodos.filter((n) => n.tipo === 'inicio').map((n) => n.id)
-  for (const id of cola) nivel.set(id, 0)
-  for (let i = 0; i < cola.length; i++) for (const c of f.conexiones) {
-    if (c.desde === cola[i] && !nivel.has(c.hasta)) { nivel.set(c.hasta, nivel.get(c.desde)! + 1); cola.push(c.hasta) }
+  const { orden: cola, vueltas } = recorrido(f)
+  const nivel = new Map(cola.map((id) => [id, 0]))
+  for (const id of cola) for (const c of f.conexiones) {
+    if (c.desde === id && !vueltas.has(c)) nivel.set(c.hasta, Math.max(nivel.get(c.hasta)!, nivel.get(id)! + 1))
   }
   const filas = new Map<number, number>()
   const orden = [...cola, ...f.nodos.map((n) => n.id).filter((id) => !nivel.has(id))]
@@ -331,5 +445,9 @@ export function ordenar(f: Flujo, solo?: Set<string>): Flujo {
     filas.set(col, fila + 1)
     lugar.set(id, { x: col * 270, y: fila * 150 })
   }
-  return { ...f, nodos: f.nodos.map((n) => (solo && !solo.has(n.id) ? n : { ...n, ...lugar.get(n.id)! })) }
+  const conLados = (c: Conexion): Conexion => {
+    if (solo || !vueltas.has(c) || c.ladoDesde || c.ladoHasta) return c
+    return { ...c, ladoDesde: lugar.get(c.desde)!.y > lugar.get(c.hasta)!.y ? 'izquierda' : 'abajo', ladoHasta: 'abajo' }
+  }
+  return { ...f, nodos: f.nodos.map((n) => (solo && !solo.has(n.id) ? n : { ...n, ...lugar.get(n.id)! })), conexiones: f.conexiones.map(conLados) }
 }

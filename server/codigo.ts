@@ -1,7 +1,7 @@
 // Convierte un flujo revisado en los archivos de un proyecto LangGraph.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { Aviso, revisarFlujo, traducirReferencias, nombreArchivo, type Flujo, type Nodo } from '../shared/flujo.ts'
+import { analizarCaminos, Aviso, revisarFlujo, salidasDe, separarRutas, traducirReferencias, nombreArchivo, type Flujo, type Nodo } from '../shared/flujo.ts'
 import { separarOrigenes } from '../shared/origenes.ts'
 
 export const RAIZ = path.resolve(import.meta.dirname, '..')
@@ -15,7 +15,7 @@ const PROVEEDORES = {
 } as const
 type Proveedor = keyof typeof PROVEEDORES
 
-const usaModelo = (n: Nodo) => n.tipo === 'modelo' || n.tipo === 'herramienta' || (n.tipo === 'condicion' && n.config.regla === 'ia')
+const usaModelo = (n: Nodo) => ['modelo', 'herramienta', 'rutas', 'evaluador', 'orquestador'].includes(n.tipo) || (n.tipo === 'condicion' && n.config.regla === 'ia')
 /** El nombre de un nodo en el código: su función, su sitio en el grafo y su resultado. El prefijo evita choques con nombres de LangGraph o de JavaScript. */
 export const nombreFuncion = (id: string) => `paso_${id}`
 const comentario = (t: string) => t.replace(/[\r\n\u2028\u2029]+/g, ' ')
@@ -24,6 +24,9 @@ function modelo(n: Nodo): string {
   const { clase } = PROVEEDORES[n.config.proveedor as Proveedor]
   return `new ${clase}({ model: ${JSON.stringify(n.config.modelo)}${n.config.proveedor === 'anthropic' ? ', maxTokens: 16000' : ''} })`
 }
+
+/** Los nodos a los que va una salida, siempre en el mismo orden. */
+const destinosDe = (f: Flujo, id: string, salida: string) => f.conexiones.filter((c) => c.desde === id && c.salida === salida).map((c) => c.hasta)
 
 /** El código de un nodo. Cada nodo es una función que recibe el estado y devuelve lo que cambia. */
 export function funcionDe(n: Nodo, f: Flujo): string {
@@ -43,7 +46,13 @@ export function funcionDe(n: Nodo, f: Flujo): string {
         const herramientas = n.config.servicio === 'web' ? `await navegador(${JSON.stringify(n.config.permisoWeb)})` : `${n.config.servicio}(${JSON.stringify(n.config.permiso)})`
         return `const herramientas = ${herramientas}\n  return contenido(${id}, await usarHerramientas(${modelo(n)}, herramientas, ${plantilla('instruccion')}, config))`
       }
-      case 'rutas': case 'evaluador': case 'orquestador': case 'unir': throw new Aviso(`El nodo «${n.nombre}» todavía no crea código.`)
+      case 'unir': return `return contenido(${id}, ${plantilla('texto')})`
+      case 'rutas': return `const rutas = ${JSON.stringify(separarRutas(String(n.config.rutas)))}\n  return eleccion(${id}, rutas, await elegir(${modelo(n)}, rutas, ${JSON.stringify(n.config.criterio)}, ${plantilla('texto')}))`
+      case 'evaluador': return `const texto = ${plantilla('texto')}\n  return evaluacion(${id}, ${JSON.stringify(n.nombre)}, ${n.config.intentos}, estado, texto, await evaluar(${modelo(n)}, ${plantilla('criterio')}, texto))`
+      case 'orquestador': {
+        const trabajadores = destinosDe(f, n.id, 'salida').map((d) => f.nodos.find((x) => x.id === d)!.nombre)
+        return `const trabajadores = ${JSON.stringify(trabajadores)}\n  return reparto(${id}, trabajadores, await repartir(${modelo(n)}, trabajadores, ${n.config.maximo}, ${plantilla('objetivo')}))`
+      }
       case 'condicion': {
         const valor = JSON.stringify(String(n.config.valor).trim().toLowerCase())
         const prueba = {
@@ -64,29 +73,38 @@ export function crearGrafo(f: Flujo, propias: Record<string, string> = {}): stri
   const hay = (...tipos: Nodo['tipo'][]) => f.nodos.some((n) => tipos.includes(n.tipo))
   const servicios = new Set(f.nodos.filter((n) => n.tipo === 'herramienta').map((n) => n.config.servicio))
   const proveedores = new Set(f.nodos.filter(usaModelo).map((n) => n.config.proveedor as Proveedor))
-  const deModelo = [...(hay('modelo') ? ['preguntar'] : []), ...(f.nodos.some((n) => n.tipo === 'condicion' && n.config.regla === 'ia') ? ['decidir'] : [])]
+  const deModelo = [
+    ...(f.nodos.some((n) => n.tipo === 'condicion' && n.config.regla === 'ia') ? ['decidir'] : []), ...(hay('rutas') ? ['elegir'] : []),
+    ...(hay('evaluador') ? ['evaluar'] : []), ...(hay('modelo') ? ['preguntar'] : []), ...(hay('orquestador') ? ['repartir'] : []),
+  ]
+  const deEstado = [
+    'contenido', ...(hay('condicion', 'aprobacion') ? ['decision'] : []), ...(hay('rutas') ? ['eleccion'] : []), 'empezar', 'Estado', ...(hay('evaluador') ? ['evaluacion'] : []),
+    'rellenar', ...(hay('orquestador') ? ['reparto'] : []), 'trazar', 'type EstadoFlujo',
+  ]
   const inicio = f.nodos.find((n) => n.tipo === 'inicio')!
   const s = JSON.stringify
   const paso = (id: string) => s(nombreFuncion(id))
   const importa = [
     ...(proveedores.has('anthropic') ? [`import { ChatAnthropic } from '@langchain/anthropic'`] : []),
     ...(proveedores.has('google') ? [`import { ChatGoogleGenerativeAI } from '@langchain/google-genai'`] : []),
-    `import { END, MemorySaver, START, StateGraph${servicios.size ? ', type LangGraphRunnableConfig' : ''} } from '@langchain/langgraph'`,
+    `import { MemorySaver, START, StateGraph${servicios.size ? ', type LangGraphRunnableConfig' : ''} } from '@langchain/langgraph'`,
     ...(proveedores.has('openai') ? [`import { ChatOpenAI } from '@langchain/openai'`] : []),
     ...(hay('aprobacion') ? [`import { pedirAprobacion } from './lib/aprobacion.ts'`] : []),
     ...(hay('documentos') ? [`import { buscarDocumentos } from './lib/documentos.ts'`] : []),
     ...(servicios.has('drive') ? [`import { drive } from './lib/drive.ts'`] : []),
-    `import { contenido, ${hay('condicion', 'aprobacion') ? 'decision, ' : ''}Estado, rellenar, type EstadoFlujo } from './lib/estado.ts'`,
+    `import { ${deEstado.join(', ')} } from './lib/estado.ts'`,
     ...(servicios.has('gmail') ? [`import { gmail } from './lib/gmail.ts'`] : []),
     ...(servicios.size ? [`import { usarHerramientas } from './lib/herramienta.ts'`] : []),
     ...(deModelo.length ? [`import { ${deModelo.join(', ')} } from './lib/modelo.ts'`] : []),
     ...(servicios.has('web') ? [`import { cerrarNavegador, navegador } from './lib/navegador.ts'`] : []),
   ]
-  const uniones = f.nodos.flatMap((n) => {
-    if (n.tipo === 'fin') return [`  .addEdge(${paso(n.id)}, END)`]
-    const a = (salida: string) => paso(f.conexiones.find((c) => c.desde === n.id && c.salida === salida)!.hasta)
-    if (n.tipo === 'condicion' || n.tipo === 'aprobacion') return [`  .addConditionalEdges(${paso(n.id)}, (estado) => estado.ruta, { si: ${a('si')}, no: ${a('no')} })`]
-    return [`  .addEdge(${paso(n.id)}, ${a('salida')})`]
+  const lista = (ids: Iterable<string>) => `[${[...new Set(ids)].map(paso).join(', ')}]`
+  const { esperas } = analizarCaminos(f)
+  const uniones = f.nodos.map((n) => {
+    const salidas = salidasDe(n).map(([salida]) => [salida, destinosDe(f, n.id, salida)] as const)
+    // Un nodo Unir puede volver a sí mismo: así espera a los caminos que faltan.
+    const ends = [...(n.tipo === 'unir' ? [n.id] : []), ...salidas.flatMap(([, d]) => d)]
+    return `  .addNode(${paso(n.id)}, conectar(${paso(n.id)}, ${s(n.nombre)}, ${nombreFuncion(n.id)}, {${salidas.map(([salida, d]) => ` ${salida}: ${lista(d)}`).join(',')} }), { ends: ${lista(ends)} })`
   })
   // El texto fijo antes de cada nombre impide que uno como «@ts-nocheck» sea una orden para TypeScript.
   return `// Flujo: ${comentario(f.nombre)}
@@ -97,10 +115,12 @@ export const PREGUNTA = ${s(inicio.config.pregunta)}
 
 ${f.nodos.map((n) => `// Nodo: ${comentario(n.nombre)}\n${Object.hasOwn(propias, n.id) ? propias[n.id] : funcionDe(n, f)}`).join('\n\n')}
 
+// Para cada nodo Unir, los nodos donde puede haber un camino que todavía va a llegar.
+const conectar = trazar({${[...esperas].map(([id, e]) => ` ${nombreFuncion(id)}: ${lista(e)}`).join(',')} })
+
 export const grafo = new StateGraph(Estado)
-${f.nodos.map((n) => `  .addNode(${paso(n.id)}, ${nombreFuncion(n.id)})`).join('\n')}
-  .addEdge(START, ${paso(inicio.id)})
 ${uniones.join('\n')}
+  .addConditionalEdges(START, empezar(${paso(inicio.id)}), [${paso(inicio.id)}])
   .compile({ checkpointer: new MemorySaver() })
 
 export const cerrar = async (): Promise<void> => {${servicios.has('web') ? ' await cerrarNavegador() ' : ''}}
