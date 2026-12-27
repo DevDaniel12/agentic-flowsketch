@@ -1,19 +1,32 @@
 // Comprueba y guarda los proyectos creados sin pisar cambios hechos a mano.
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Aviso, nombreArchivo, type Flujo } from '../shared/flujo.ts'
 import { RAIZ } from './codigo.ts'
 
 const huella = (t: string | Buffer) => createHash('sha256').update(t).digest('hex')
 type Registro = { flujo: string; archivos: Record<string, string> }
+const REGISTRO = '.flowsketch.json'
+
+/** Escribe el archivo entero o deja el anterior como estaba. */
+export async function escribirEntero(destino: string, texto: string): Promise<void> {
+  const temporal = `${destino}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temporal, texto)
+    await rename(temporal, destino)
+  } catch (error) {
+    await rm(temporal, { force: true }).catch(() => {})
+    throw error
+  }
+}
 
 async function escribir(base: string, archivos: Record<string, string>): Promise<void> {
   for (const [ruta, texto] of Object.entries(archivos)) {
     await mkdir(path.dirname(path.join(base, ruta)), { recursive: true })
-    await writeFile(path.join(base, ruta), texto)
+    await escribirEntero(path.join(base, ruta), texto)
   }
 }
 
@@ -31,35 +44,93 @@ export async function comprobar(archivos: Record<string, string>): Promise<strin
       })
     })
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch((error: unknown) => console.error('No se pudo borrar una carpeta temporal:', error))
   }
+}
+
+const noExiste = (e: NodeJS.ErrnoException) => {
+  if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null
+  throw e
+}
+
+/** Un enlace o una unión de Windows puede llevar una ruta fuera del proyecto. */
+async function sinEnlaces(carpeta: string, ruta: string): Promise<void> {
+  let actual = carpeta
+  for (const parte of ['', ...ruta.split('/')]) {
+    actual = path.join(actual, parte)
+    const info = await lstat(actual).catch(noExiste)
+    if (!info) return
+    if (info.isSymbolicLink()) throw new Aviso(`${actual} es un enlace a otra carpeta. Bórralo o cambia el nombre del flujo.`)
+  }
+}
+
+// Solo rutas como las que crea FlowSketch: sin «..», sin unidad, sin barras invertidas y sin puntos o espacios finales.
+const RUTA = /^\.?[\w-]+(\.[\w-]+)*(\/\.?[\w-]+(\.[\w-]+)*)*$/
+// Lo que es de la persona, o de otros programas, nunca lo escribe FlowSketch: un registro que lo incluya es falso.
+const AJENA = /(^|\/)(\.env(?!\.example$)[^/]*|\.credenciales|\.git|\.respaldo|node_modules)(\/|$)/i
+
+/** Lee el registro de lo que FlowSketch escribió. Puede venir de otra persona: no se confía en sus rutas. */
+async function leerRegistro(carpeta: string, f: Flujo): Promise<Registro> {
+  if (!existsSync(carpeta)) return { flujo: f.id, archivos: {} }
+  const texto = await readFile(path.join(carpeta, REGISTRO), 'utf8').catch(noExiste)
+  if (texto === null) {
+    const vacia = (await readdir(carpeta).catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOTDIR') return ['no es una carpeta']; throw e })).length === 0
+    if (vacia) return { flujo: f.id, archivos: {} }
+    throw new Aviso(`La carpeta ${carpeta} ya existe y no la creó FlowSketch. Cambia el nombre del flujo.`)
+  }
+  let r: Partial<Registro> | null = null
+  try { r = JSON.parse(texto) } catch { /* se avisa abajo */ }
+  if (typeof r?.flujo !== 'string' || !r.archivos || typeof r.archivos !== 'object' ||
+    !Object.entries(r.archivos).every(([ruta, h]) => RUTA.test(ruta) && !AJENA.test(ruta) && typeof h === 'string')) {
+    throw new Aviso(`El archivo ${path.join(carpeta, REGISTRO)} está dañado. Cambia el nombre del flujo o aparta esa carpeta.`)
+  }
+  if (r.flujo !== f.id) throw new Aviso('Otro flujo ya usa ese nombre. Cambia el nombre de este.')
+  return { flujo: r.flujo, archivos: r.archivos }
 }
 
 export type Guardado = { carpeta: string } | { cambiados: string[] }
 
-export async function guardarProyecto(f: Flujo, archivos: Record<string, string>, confirmar: boolean, base = path.join(RAIZ, 'proyectos')): Promise<Guardado> {
+/** Si `senal` ya está cancelada cuando toca escribir, lanza un error y no cambia nada. */
+export async function guardarProyecto(f: Flujo, archivos: Record<string, string>, confirmar: boolean, base = path.join(RAIZ, 'proyectos'), senal?: AbortSignal): Promise<Guardado> {
   const carpeta = path.join(base, nombreArchivo(f.nombre))
-  const rutaRegistro = path.join(carpeta, '.flowsketch.json')
-  let anterior: Registro = { flujo: f.id, archivos: {} }
-  if (existsSync(carpeta)) {
-    if (!existsSync(rutaRegistro)) throw new Aviso(`La carpeta ${carpeta} ya existe y no la creó FlowSketch. Cambia el nombre del flujo.`)
-    anterior = JSON.parse(await readFile(rutaRegistro, 'utf8')) as Registro
-    if (anterior.flujo !== f.id) throw new Aviso('Otro flujo ya usa ese nombre. Cambia el nombre de este.')
-  }
+  await sinEnlaces(carpeta, REGISTRO)
+  await sinEnlaces(carpeta, '.respaldo')
+  const anterior = await leerRegistro(carpeta, f)
+  const nuevas = Object.fromEntries(Object.entries(archivos).map(([r, t]) => [r, huella(t)]))
   const cambiados: string[] = []
   for (const ruta of new Set([...Object.keys(anterior.archivos), ...Object.keys(archivos)])) {
-    const actual = await readFile(path.join(carpeta, ruta)).catch(() => null)
-    if (actual && huella(actual) !== anterior.archivos[ruta] && huella(actual) !== huella(archivos[ruta] ?? '')) cambiados.push(ruta)
+    await sinEnlaces(carpeta, ruta)
+    const actual = await readFile(path.join(carpeta, ruta)).catch(noExiste)
+    if (!actual) continue
+    if (![anterior.archivos, nuevas].some((h) => Object.hasOwn(h, ruta) && h[ruta] === huella(actual))) cambiados.push(ruta)
   }
   if (cambiados.length && !confirmar) return { cambiados }
-  const respaldo = path.join(carpeta, '.respaldo', new Date().toISOString().replace(/[:.]/g, '-'))
-  for (const ruta of cambiados) {
-    await mkdir(path.dirname(path.join(respaldo, ruta)), { recursive: true })
-    await copyFile(path.join(carpeta, ruta), path.join(respaldo, ruta))
+
+  senal?.throwIfAborted()
+  // El registro se guarda antes y después: si algo falla a mitad, el nombre no queda bloqueado y se sabe qué se escribió.
+  const registro: Registro = { flujo: f.id, archivos: { ...anterior.archivos } }
+  const anotar = () => escribirEntero(path.join(carpeta, REGISTRO), `${JSON.stringify(registro, null, 2)}\n`)
+  await mkdir(carpeta, { recursive: true })
+  await anotar()
+  try {
+    const respaldo = path.join(carpeta, '.respaldo', new Date().toISOString().replace(/[:.]/g, '-'))
+    for (const ruta of cambiados) {
+      await mkdir(path.dirname(path.join(respaldo, ruta)), { recursive: true })
+      await copyFile(path.join(carpeta, ruta), path.join(respaldo, ruta))
+    }
+    for (const ruta of Object.keys(anterior.archivos)) {
+      if (Object.hasOwn(archivos, ruta)) continue
+      await rm(path.join(carpeta, ruta), { force: true })
+      delete registro.archivos[ruta]
+    }
+    for (const [ruta, texto] of Object.entries(archivos)) {
+      await escribir(carpeta, { [ruta]: texto })
+      registro.archivos[ruta] = huella(texto)
+    }
+  } catch (error) {
+    await anotar().catch((otro: unknown) => console.error('Tampoco se pudo guardar el registro del proyecto:', otro))
+    throw error
   }
-  for (const ruta of Object.keys(anterior.archivos)) if (!(ruta in archivos)) await rm(path.join(carpeta, ruta), { force: true })
-  await escribir(carpeta, archivos)
-  const registro: Registro = { flujo: f.id, archivos: Object.fromEntries(Object.entries(archivos).map(([r, t]) => [r, huella(t)])) }
-  await writeFile(rutaRegistro, `${JSON.stringify(registro, null, 2)}\n`)
+  await anotar()
   return { carpeta }
 }
