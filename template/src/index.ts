@@ -67,7 +67,8 @@ try {
   await new Promise((listo) => process.stderr.write(mensaje, listo))
   process.exitCode = 1
 } finally {
-  await cerrar()
+  // Si el navegador no se deja cerrar, el programa termina igual.
+  await cerrar().catch(() => {})
   // Sale sin cerrar antes la entrada, que contaría como una respuesta vacía.
   if (parada.signal.aborted) process.exit(130)
   terminal.close()

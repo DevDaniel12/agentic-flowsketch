@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { extractText, getDocumentProxy } from 'unpdf'
+import { textoDePdf } from './pdf.ts'
 
 export type Fragmento = { archivo: string; texto: string }
 
@@ -87,25 +87,42 @@ async function leerCarpeta(carpeta: string): Promise<Fragmento[]> {
 
 async function leerTexto(ruta: string): Promise<string> {
   const datos = await readFile(ruta)
-  if (!/\.pdf$/i.test(ruta)) return datos.toString('utf8')
-  return (await extractText(await getDocumentProxy(new Uint8Array(datos), { verbosity: 0 }), { mergePages: true })).text
+  return /\.pdf$/i.test(ruta) ? textoDePdf(datos) : descifrar(datos)
+}
+
+/** El Bloc de notas y otros programas de Windows no siempre guardan en UTF-8. */
+export function descifrar(datos: Uint8Array): string {
+  if (datos[0] === 0xff && datos[1] === 0xfe) return new TextDecoder('utf-16le').decode(datos)
+  if (datos[0] === 0xfe && datos[1] === 0xff) return new TextDecoder('utf-16be').decode(datos)
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(datos)
+  } catch {
+    return new TextDecoder('windows-1252').decode(datos)
+  }
 }
 
 /** BM25: puntúa más las palabras poco frecuentes y no premia los fragmentos largos. */
 export function buscarPorPalabras(fragmentos: Fragmento[], consulta: string, maximo: number): Fragmento[] {
-  const docs = fragmentos.map((f) => palabras(f.texto))
-  const media = docs.reduce((s, d) => s + d.length, 0) / (docs.length || 1)
+  // Cada fragmento se cuenta una sola vez: una pregunta larga no puede dejar parado el programa.
+  const docs = fragmentos.map((f) => {
+    const todas = palabras(f.texto)
+    const veces = new Map<string, number>()
+    for (const p of todas) veces.set(p, (veces.get(p) ?? 0) + 1)
+    return { largo: todas.length, veces }
+  })
+  const cuenta = (d: (typeof docs)[number], t: Set<string>) => { let n = 0; for (const p of t) n += d.veces.get(p) ?? 0; return n }
+  const media = docs.reduce((s, d) => s + d.largo, 0) / (docs.length || 1)
   const terminos = [...new Set(palabras(consulta))].map((p) => {
     const t = formas(p)
-    const n = docs.filter((d) => d.some((x) => t.has(x))).length
+    const n = docs.filter((d) => cuenta(d, t)).length
     return { t, idf: Math.log(1 + (docs.length - n + 0.5) / (n + 0.5)) }
   })
   return docs
     .map((d, i) => ({
       i,
       puntos: terminos.reduce((s, { t, idf }) => {
-        const f = d.filter((x) => t.has(x)).length
-        return s + (idf * f * 2.2) / (f + 1.2 * (0.25 + (0.75 * d.length) / media))
+        const f = cuenta(d, t)
+        return s + (idf * f * 2.2) / (f + 1.2 * (0.25 + (0.75 * d.largo) / media))
       }, 0),
     }))
     .filter((r) => r.puntos > 0)
