@@ -1,9 +1,10 @@
 import type { StructuredToolInterface } from '@langchain/core/tools'
 import { tool } from 'langchain'
 import { z } from 'zod'
-import { citar, enLinea, pedirAprobacion, RECHAZADO } from './aprobacion.ts'
+import { acortar, citar, enLinea, pedirAprobacion, RECHAZADO } from './aprobacion.ts'
 import { advertencia, cambiar, enviarJson, google } from './google.ts'
 import { comoDatos } from './herramienta.ts'
+import { textoDeHtml } from './html.ts'
 
 const API = 'https://gmail.googleapis.com/gmail/v1/users/me'
 type Parte = { mimeType?: string; body?: { data?: string }; parts?: Parte[]; headers?: { name: string; value: string }[] }
@@ -17,11 +18,10 @@ function cuerpo(parte: Parte | undefined, tipo: string): string {
   if (parte.mimeType === tipo && parte.body?.data) return Buffer.from(parte.body.data, 'base64url').toString('utf8')
   return (parte.parts ?? []).map((p) => cuerpo(p, tipo)).filter(Boolean).join('\n')
 }
-const sinHtml = (h: string) => h.replace(/<(style|script)[\s\S]*?<\/\1>/gi, '').replace(/<(br|\/p|\/div|\/tr)[^>]*>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
 
 const leer = async (correo: string, formato = 'full') => (await (await google(`${API}/messages/${correo}?format=${formato}`)).json()) as Correo
 const CAMPOS = { De: 'From', Para: 'To', CC: 'Cc', Fecha: 'Date', Asunto: 'Subject' }
-const ficha = (c: Correo) => Object.entries(CAMPOS).map(([etiqueta, nombre]) => [etiqueta, enLinea(cabecera(c, nombre))]).filter(([, valor]) => valor).map((x) => x.join(': ')).join('\n')
+const ficha = (c: Correo, max = Infinity) => Object.entries(CAMPOS).map(([etiqueta, nombre]) => [etiqueta, acortar(enLinea(cabecera(c, nombre)), max)]).filter(([, valor]) => valor).map((x) => x.join(': ')).join('\n')
 
 // Solo direcciones, sin nombres: un nombre como «jefe@empresa.com» delante de otra dirección engañaría a quien aprueba.
 const DIRECCION = String.raw`[\w.!#$%&'*+/=?^{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`
@@ -74,12 +74,17 @@ export function gmail(permiso: 'leer' | 'crear' | 'todo'): StructuredToolInterfa
   const lectura = [
     tool(async ({ consulta, maximo }) => {
       const datos = (await (await google(`${API}/messages?${new URLSearchParams({ q: consulta, maxResults: String(maximo) })}`)).json()) as { messages?: { id: string }[] }
-      const correos = await Promise.all((datos.messages ?? []).map((m) => leer(m.id, 'metadata')))
-      return correos.length ? comoDatos(correos.map((c) => `Id: ${c.id}\n${ficha(c)}\nInicio: ${enLinea(c.snippet ?? '')}`).join('\n\n')) : 'No hay correos que coincidan.'
+      if (!datos.messages?.length) return 'No hay correos que coincidan.'
+      const leidos = await Promise.allSettled(datos.messages.map((m) => leer(m.id, 'metadata')))
+      const correos = leidos.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
+      const faltan = leidos.length - correos.length
+      // Cada dato se acorta para que un correo no deje fuera a los demás.
+      return `${faltan ? `No se pudieron leer ${faltan} de ${leidos.length} correos.\n` : ''}${correos.length ? comoDatos(correos.map((c) => `Id: ${c.id}\n${ficha(c, 150)}\nInicio: ${acortar(enLinea(c.snippet ?? ''), 200)}`).join('\n\n')) : ''}`
     }, { name: 'gmail_buscar', description: 'Busca correos con la sintaxis de Gmail, por ejemplo: from:ana newer_than:7d', schema: z.object({ consulta: z.string(), maximo: z.number().int().min(1).max(20).default(10) }) }),
     tool(async (a) => {
       const c = await leer(a.id)
-      return comoDatos(`${ficha(c)}\n\n${cuerpo(c.payload, 'text/plain') || sinHtml(cuerpo(c.payload, 'text/html'))}`)
+      const texto = cuerpo(c.payload, 'text/plain').trim() || textoDeHtml(cuerpo(c.payload, 'text/html'))
+      return `${texto ? '' : 'Este correo no tiene texto que se pueda leer; puede ser una imagen o un adjunto.\n'}${comoDatos(`${ficha(c, 1000)}\n\n${texto}`)}`
     }, { name: 'gmail_leer', description: 'Lee un correo completo', schema: z.object({ id }) }),
   ]
   const creacion = [

@@ -49,11 +49,11 @@ async function ejecutar(): Promise<string> {
   const config = { configurable: { thread_id: crypto.randomUUID() }, recursionLimit: 100, signal: parada.signal }
   let estado = await grafo.invoke({ entrada }, config)
   while (isInterrupted<Peticion>(estado)) {
-    const respuestas: Record<string, { aprobado: boolean }> = {}
+    const respuestas: Record<string, { aprobado: boolean; detalle: string }> = {}
     for (const { id, value } of estado[INTERRUPT]) {
       console.log(`\n── ${limpio(value!.titulo)} ──\n${limpio(value!.detalle)}\n`)
       const respuesta = await leer('¿Aprobar? Escribe «si» para aprobar: ')
-      respuestas[id!] = { aprobado: /^\s*s[ií]\s*$/i.test(respuesta) }
+      respuestas[id!] = { aprobado: /^\s*s[ií]\s*$/i.test(respuesta), detalle: value!.detalle }
     }
     estado = await grafo.invoke(new Command({ resume: respuestas }), config)
   }

@@ -1,7 +1,7 @@
 import type { StructuredToolInterface } from '@langchain/core/tools'
 import { tool } from 'langchain'
 import { z } from 'zod'
-import { citar, enLinea, pedirAprobacion, RECHAZADO } from './aprobacion.ts'
+import { acortar, citar, enLinea, pedirAprobacion, RECHAZADO } from './aprobacion.ts'
 import { advertencia, cambiar, enviarJson, google } from './google.ts'
 import { comoDatos } from './herramienta.ts'
 import { textoDePdf } from './pdf.ts'
@@ -12,12 +12,14 @@ type Archivo = { id: string; name: string; mimeType: string; modifiedTime?: stri
 const id = z.string().regex(/^[\w-]+$/).describe('Id del archivo, obtenido con drive_buscar')
 
 const datosDe = async (archivo: string) => (await (await google(`${API}/${archivo}?fields=id,name,mimeType,modifiedTime,webViewLink&supportsAllDrives=true`)).json()) as Archivo
-const ficha = (a: Archivo) => `Archivo: ${enLinea(a.name)}\nTipo: ${enLinea(a.mimeType)}\nModificado: ${a.modifiedTime ?? '?'}\nEnlace: ${a.webViewLink ?? '?'}`
+const ficha = (a: Archivo, max = Infinity) => `Archivo: ${acortar(enLinea(a.name), max)}\nTipo: ${enLinea(a.mimeType)}\nModificado: ${a.modifiedTime ?? '?'}\nEnlace: ${a.webViewLink ?? '?'}`
 const EXPORTAR: Record<string, string> = {
   'application/vnd.google-apps.document': 'text/plain',
   'application/vnd.google-apps.presentation': 'text/plain',
   'application/vnd.google-apps.spreadsheet': 'text/csv',
 }
+/** El tipo que declara Google. Quien subió el archivo pudo elegirlo, así que no se pasa a la IA si no parece un tipo. */
+const tipoDe = (a: Archivo) => (/^[\w.+-]{1,50}\/[\w.+-]{1,100}$/.test(a.mimeType) ? a.mimeType : 'desconocido')
 const esTexto = (tipo: string) => tipo.startsWith('text/') || tipo === 'application/json'
 
 export function drive(permiso: 'leer' | 'crear' | 'todo'): StructuredToolInterface[] {
@@ -25,8 +27,8 @@ export function drive(permiso: 'leer' | 'crear' | 'todo'): StructuredToolInterfa
     tool(async ({ texto, maximo }) => {
       const t = texto.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
       const q = `(name contains '${t}' or fullText contains '${t}') and trashed = false`
-      const datos = (await (await google(`${API}?${new URLSearchParams({ q, pageSize: String(maximo), fields: 'files(id,name,mimeType,modifiedTime,webViewLink)' })}`)).json()) as { files?: Archivo[] }
-      return datos.files?.length ? comoDatos(datos.files.map((a) => `Id: ${a.id}\n${ficha(a)}`).join('\n\n')) : 'No hay archivos que coincidan.'
+      const datos = (await (await google(`${API}?${new URLSearchParams({ q, pageSize: String(maximo), fields: 'files(id,name,mimeType,modifiedTime,webViewLink)', supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' })}`)).json()) as { files?: Archivo[] }
+      return datos.files?.length ? comoDatos(datos.files.map((a) => `Id: ${a.id}\n${ficha(a, 150)}`).join('\n\n')) : 'No hay archivos que coincidan.'
     }, { name: 'drive_buscar', description: 'Busca archivos por nombre o contenido', schema: z.object({ texto: z.string(), maximo: z.number().int().min(1).max(20).default(10) }) }),
     tool(async (a) => {
       const archivo = await datosDe(a.id)
@@ -41,7 +43,7 @@ export function drive(permiso: 'leer' | 'crear' | 'todo'): StructuredToolInterfa
           return `No pude leer este PDF: ${enLinea((error as Error).message)}.`
         }
       }
-      return `No puedo leer archivos de tipo ${archivo.mimeType}.`
+      return `No puedo leer archivos de tipo ${tipoDe(archivo)}.`
     }, { name: 'drive_leer', description: 'Lee el texto de un documento, hoja, presentación, PDF o archivo de texto', schema: z.object({ id }) }),
   ]
   const creacion = [
@@ -54,7 +56,7 @@ export function drive(permiso: 'leer' | 'crear' | 'todo'): StructuredToolInterfa
   const cambios = [
     tool(async (a) => {
       const archivo = await datosDe(a.id)
-      if (!esTexto(archivo.mimeType)) return `Solo puedo modificar archivos de texto, y este es ${archivo.mimeType}.`
+      if (!esTexto(archivo.mimeType)) return `Solo puedo modificar archivos de texto, y este es ${tipoDe(archivo)}.`
       if (!pedirAprobacion('Reemplazar todo el contenido de un archivo', `${advertencia()}${ficha(archivo)}\n\nContenido nuevo:\n${citar(a.contenido)}`)) return RECHAZADO
       return cambiar(`reemplazar el contenido de «${enLinea(archivo.name)}»`, `${SUBIDA}/${a.id}?uploadType=media&supportsAllDrives=true`, { method: 'PATCH', headers: { 'Content-Type': archivo.mimeType }, body: a.contenido })
     }, { name: 'drive_modificar', description: 'Reemplaza todo el contenido de un archivo de texto. Una persona lo aprueba antes', schema: z.object({ id, contenido: z.string() }) }),

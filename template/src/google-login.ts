@@ -55,6 +55,8 @@ servidor.on('request', async (peticion, respuesta) => {
   // Otra página o programa que no conozca `estado` no puede terminar ni alterar la conexión.
   if (peticion.method !== 'GET' || ruta !== '/' || datos.get('state') !== estado || usado) return void responder(400, 'Este enlace no es válido.')
   usado = true
+  // La espera era por la persona; la conexión con Google tiene su propio límite.
+  clearTimeout(limite)
   const error = await conectar(datos)
   if (error) responder(400, 'No se pudo conectar. Mira la terminal.')
   else responder(200, 'Cuenta conectada. Ya puedes cerrar esta ventana y volver a la terminal.')

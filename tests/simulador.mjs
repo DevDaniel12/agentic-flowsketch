@@ -2,7 +2,7 @@
 import { appendFileSync } from 'node:fs'
 const anotar = (d) => appendFileSync(process.env.REGISTRO, `${JSON.stringify(d)}\n`)
 const guion = JSON.parse(process.env.GUION ?? '[]')
-// Cambian las respuestas: { [parte de la dirección]: datos, o { fallo: estado | 'tiempo' | 'red', cuerpo } }. Gana la primera que coincide.
+// Cambian las respuestas: { [parte de la dirección]: datos, { secuencia: [datos] } o { fallo: estado | 'tiempo' | 'red' | 'ctrl-c' | 'enorme', cuerpo } }. Gana la primera que coincide.
 const respuestas = Object.entries(JSON.parse(process.env.RESPUESTAS ?? '{}'))
 let turno = 0
 const json = (d, status = 200) => new Response(JSON.stringify(d), { status, headers: { 'content-type': 'application/json' } })
@@ -23,7 +23,15 @@ globalThis.fetch = async (entrada, opciones = {}) => {
     return json({ id: `m${turno}`, type: 'message', role: 'assistant', model: 'claude-opus-5-6', content, stop_reason: content.some((c) => c.type === 'tool_use') ? 'tool_use' : 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } })
   }
   anotar({ url, metodo: opciones.method ?? 'GET', cuerpo })
-  const propia = respuestas.find(([parte]) => url.includes(parte))?.[1]
+  // Como Google: sin la sesión no hay respuesta.
+  if (url.includes('googleapis.com') && !url.includes('oauth2.') && new Headers(opciones.headers).get('authorization') !== 'Bearer llave-secreta') return json({}, 401)
+  let propia = respuestas.find(([parte]) => url.includes(parte))?.[1]
+  if (propia?.secuencia) propia = propia.secuencia.length > 1 ? propia.secuencia.shift() : propia.secuencia[0]
+  if (propia?.fallo === 'ctrl-c') { setTimeout(() => process.emit('SIGINT'), 50); return new Promise(() => {}) }
+  if (propia?.fallo === 'enorme') {
+    let enviados = 0
+    return new Response(new ReadableStream({ pull(c) { if (++enviados > 200) { console.error('SE LEYÓ ENTERO'); c.close() } else c.enqueue(new Uint8Array(1_000_000).fill(97)) } }))
+  }
   if (propia?.fallo === 'red') throw new TypeError('fetch failed')
   if (propia?.fallo === 'tiempo') {
     if (!opciones.signal) throw new Error('La petición no tiene límite de tiempo')

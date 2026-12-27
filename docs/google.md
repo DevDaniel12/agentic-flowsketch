@@ -71,6 +71,7 @@ Enviar, modificar y borrar siempre se detienen y te muestran lo que se va a hace
 - Si ves algo como `[U+200B]`, el texto traía un carácter invisible. Desconfía si no sabes por qué está ahí.
 - Un correo o un archivo puede contener instrucciones para engañar a la IA. Si te pide aprobar algo que no pediste, di que no.
 - «Borrar» mueve a la papelera. Google la vacía a los 30 días, tanto en [Gmail](https://support.google.com/mail/answer/7401) como en [Drive](https://support.google.com/drive/answer/2375102).
+- Si algo cambió mientras decidías, por ejemplo porque otra persona editó el archivo, no se hace nada y te avisa.
 - Si aparece «No se sabe si se hizo», mira en tu cuenta antes de repetir la acción.
 
 ## Si no puedes usar el modo personal
@@ -99,6 +100,8 @@ Este modo tiene dos diferencias:
 | La sesión de Google caducó o se retiró el acceso | Ejecuta `npm run google`. También pasa al [cambiar la contraseña o tras seis meses sin uso](https://developers.google.com/identity/protocols/oauth2#expiration). |
 | Falta activar esta API | Repite el paso 2 y espera unos minutos. |
 | La sesión no tiene los permisos que necesita este flujo | Cambiaste lo que puede hacer el nodo. Ejecuta `npm run google`. |
+| El documento es demasiado grande para leerlo, u ocupa más de 25 MB | Divide el documento o copia la parte que te interesa en otro. |
+| No queda espacio en tu cuenta de Google | Libera espacio y vuelve a intentarlo. |
 | Has llegado a un límite de uso | Espera unos minutos. Gmail también limita los envíos diarios. |
 | `admin_policy_enforced`, o lo bloquea su administrador | Es una cuenta de trabajo o estudios. Consulta a su administrador. |
 
