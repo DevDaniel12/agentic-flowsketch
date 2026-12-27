@@ -168,7 +168,7 @@ export function leerFlujo(dato: unknown): Flujo {
         config[c.clave] = t
       }
     }
-    const pos = (p: unknown) => (typeof p === 'number' && Number.isFinite(p) ? Math.round(p) : 0)
+    const pos = (p: unknown) => (typeof p === 'number' && Number.isFinite(p) ? Math.round(Math.min(1e6, Math.max(-1e6, p))) : 0)
     return {
       id, tipo, config, x: pos(n.x), y: pos(n.y),
       nombre: texto(n.nombre, 'El nombre de un nodo', 60).trim(),

@@ -46,9 +46,10 @@ const TEXTOS: Partial<AriaLabelConfig> = {
   'handle.ariaLabel': 'Punto de conexión',
 }
 const VISTA = { maxZoom: 1, padding: '24px' } as const
+const BORRAR = ['Delete', 'Backspace']
 const ARRASTRE = 'application/x-flowsketch'
 
-export function Lienzo({ editor, enviar }: { editor: Editor; enviar: Dispatch<Accion> }) {
+export function Lienzo({ editor, enviar, bloqueado }: { editor: Editor; enviar: Dispatch<Accion>; bloqueado: boolean }) {
   const { flujo, seleccion, medidas, arrastre } = editor
   const { screenToFlowPosition } = useReactFlow()
   const nodos = useMemo(() => flujo.nodos.map((n): NodoVista => ({
@@ -84,7 +85,7 @@ export function Lienzo({ editor, enviar }: { editor: Editor; enviar: Dispatch<Ac
         onEdgesChange={(cambios) => enviar({ tipo: 'conexiones', cambios })}
         onConnect={(c) => enviar({ tipo: 'cambiar', cambio: (f) => conectar(f, c) })}
         isValidConnection={(c) => puedeConectar(flujo, c)} connectionRadius={40}
-        deleteKeyCode={['Delete', 'Backspace']} fitView fitViewOptions={VISTA} minZoom={0.2} maxZoom={1.6}
+        deleteKeyCode={bloqueado ? null : BORRAR} fitView fitViewOptions={VISTA} minZoom={0.2} maxZoom={1.6}
         onDragOver={(ev) => { if (ev.dataTransfer.types.includes(ARRASTRE)) ev.preventDefault() }} onDrop={soltar}
       >
         <Background gap={22} size={1.5} />

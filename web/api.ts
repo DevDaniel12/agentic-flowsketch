@@ -10,7 +10,7 @@ async function llamar<T>(ruta: string, cuerpo?: unknown, senal?: AbortSignal): P
     r = await fetch(ruta, { signal: senal, ...(cuerpo ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cuerpo) } : {}) })
   } catch (error) {
     if (senal?.aborted) throw error
-    throw new Error('No hay conexión con FlowSketch. Comprueba que sigue abierto en la terminal.')
+    throw new Error('No hay conexión con FlowSketch. Comprueba que sigue abierto en la terminal; si no, ejecuta «npm start» otra vez.')
   }
   const dato = await r.json().catch(() => null)
   if (!r.ok || !dato) throw new Error(dato?.error ?? 'FlowSketch no pudo responder. El detalle está en la terminal.')

@@ -13,14 +13,14 @@ type Dialogo = { tipo: 'abrir' } | { tipo: 'descartar'; seguir: () => void } | {
 export function App() {
   const [editor, enviar] = useReducer(reducir, undefined, () => abrir(vacio(), false))
   const [dialogo, setDialogo] = useState<Dialogo | undefined>({ tipo: 'abrir' })
-  const [ia, setIA] = useState<string | null>()
+  const [ia, setIA] = useState<string | null | false>()
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
   const { flujo } = editor
   const cambios = hayCambios(editor)
   const cerrar = () => setDialogo(undefined)
 
-  useEffect(() => { pedirEstado().then((e) => setIA(e.ia), (e) => setError(mensajeDe(e))) }, [])
+  useEffect(() => { pedirEstado().then((e) => setIA(e.ia), () => setIA(false)) }, [])
 
   const guardar = async () => {
     setGuardando(true)
@@ -32,7 +32,15 @@ export function App() {
       setGuardando(false)
     }
   }
-  const guardarAqui = () => void guardar().catch((e) => setError(mensajeDe(e)))
+  const avisar = (e: unknown) => setError(`No se guardó el flujo. ${mensajeDe(e)} Tus cambios siguen en esta pestaña: no la cierres.`)
+  const guardarAqui = () => void guardar().catch(avisar)
+  // Un proyecto sin su flujo guardado no se podría volver a crear desde el editor.
+  const crear = async () => {
+    try {
+      if (cambios || !editor.enDisco) await guardar()
+      setDialogo({ tipo: 'codigo', flujo })
+    } catch (e) { avisar(e) }
+  }
 
   const elegir = (nuevo: Flujo, enDisco: boolean) => {
     const seguir = () => { enviar({ tipo: 'abrir', flujo: nuevo, enDisco }); setError(''); cerrar() }
@@ -62,21 +70,21 @@ export function App() {
         <input className="nombre" aria-label="Nombre del flujo" placeholder="Nombre del flujo" maxLength={80} autoComplete="off" value={flujo.nombre}
           onChange={(ev) => { const nombre = ev.target.value; enviar({ tipo: 'cambiar', cambio: (f) => ({ ...f, nombre }) }) }} />
         <span className={`estado${cambios ? ' pendiente' : ''}`} role="status">{guardando ? 'Guardando…' : cambios ? 'Cambios sin guardar' : editor.enDisco ? 'Guardado' : 'Nuevo, sin guardar'}</span>
-        {ia !== undefined && <span className={`ia${ia ? ' conectada' : ''}`} title="La IA que puede adaptar el código de los nodos">{ia ? `IA: ${ia}` : 'Sin IA conectada'}</span>}
+        {ia !== undefined && ia !== false && <span className={`ia${ia ? ' conectada' : ''}`} title="La IA que puede adaptar el código de los nodos">{ia ? `IA: ${ia}` : 'Sin IA conectada'}</span>}
         <button type="button" onClick={() => setDialogo({ tipo: 'abrir' })}>Abrir</button>
         <button type="button" disabled={guardando} onClick={guardarAqui} title="Ctrl+S">Guardar</button>
-        <button type="button" className="principal" onClick={() => setDialogo({ tipo: 'codigo', flujo })}>Crear código</button>
+        <button type="button" className="principal" disabled={guardando} title="Guarda el flujo y crea su proyecto" onClick={() => void crear()}>Crear código</button>
       </header>
       {error && <div className="aviso-error" role="alert"><span>{error}</span><button type="button" className="cerrar" aria-label="Cerrar el aviso" onClick={() => setError('')}>×</button></div>}
       <ReactFlowProvider key={editor.apertura}>
         <div className="zona">
           <Paleta editor={editor} enviar={enviar} />
-          <Lienzo editor={editor} enviar={enviar} />
+          <Lienzo editor={editor} enviar={enviar} bloqueado={!!dialogo} />
           <Panel editor={editor} enviar={enviar} ia={ia} />
         </div>
       </ReactFlowProvider>
       {dialogo?.tipo === 'abrir' && <DialogoAbrir elegir={elegir} cerrar={cerrar} />}
-      {dialogo?.tipo === 'descartar' && <DialogoDescartar nombre={flujo.nombre} guardar={guardar} seguir={dialogo.seguir} cerrar={cerrar} />}
+      {dialogo?.tipo === 'descartar' && <DialogoDescartar nombre={flujo.nombre} guardar={guardar} avisar={avisar} seguir={dialogo.seguir} cerrar={cerrar} />}
       {dialogo?.tipo === 'codigo' && <DialogoCodigo flujo={dialogo.flujo} cerrar={cerrar} />}
     </div>
   )

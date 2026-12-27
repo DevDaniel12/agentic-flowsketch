@@ -28,7 +28,10 @@ export type Accion =
   | { tipo: 'nodos'; cambios: NodeChangeset<NodoVista> }
   | { tipo: 'conexiones'; cambios: EdgeChangeset<Edge> }
 
-export const abrir = (flujo: Flujo, enDisco: boolean, apertura = 0): Editor => ({ flujo, guardado: flujo, enDisco, apertura, seleccion: [], medidas: {}, arrastre: {} })
+/** Un nodo puede tener el id «constructor»: estos objetos no heredan nada. */
+const sinPrototipo = <T,>(r?: Record<string, T>): Record<string, T> => Object.assign(Object.create(null), r)
+
+export const abrir = (flujo: Flujo, enDisco: boolean, apertura = 0): Editor => ({ flujo, guardado: flujo, enDisco, apertura, seleccion: [], medidas: sinPrototipo(), arrastre: sinPrototipo() })
 export const hayCambios = (e: Editor) => e.flujo !== e.guardado
 
 function conFlujo(e: Editor, flujo: Flujo): Editor {
@@ -56,8 +59,8 @@ export function reducir(e: Editor, a: Accion): Editor {
       return { ...conFlujo(e, { ...e.flujo, nodos: renombrar(renombre.nodos, a.id, a.nombre) }), renombre }
     }
     case 'nodos': {
-      const medidas = { ...e.medidas }
-      const arrastre = { ...e.arrastre }
+      const medidas = sinPrototipo(e.medidas)
+      const arrastre = sinPrototipo(e.arrastre)
       const lugares = new Map<string, Punto>()
       for (const c of a.cambios.getByType('dimensions')) if (c.dimensions) medidas[c.id] = c.dimensions
       for (const c of a.cambios.getByType('position')) {
@@ -75,8 +78,19 @@ export function reducir(e: Editor, a: Accion): Editor {
 
 const igual = (s: string) => s.trim().toLocaleLowerCase('es')
 
+const RESERVADOS = ['entrada', 'anterior', 'tarea']
+
+/** Por qué un nodo no puede llamarse así, o nada si puede. */
+export function nombreMalo(nodos: Nodo[], id: string, nombre: string): string | undefined {
+  if (!nombre.trim()) return 'Escribe un nombre.'
+  if (/[{}\r\n]/.test(nombre) || RESERVADOS.includes(igual(nombre))) return 'Ese nombre no se puede usar.'
+  if (nodos.some((n) => n.id !== id && igual(n.nombre) === igual(nombre))) return 'Otro nodo ya se llama así.'
+}
+
 function renombrar(nodos: Nodo[], id: string, nombre: string): Nodo[] {
-  const antes = igual(nodos.find((n) => n.id === id)?.nombre ?? '')
+  const actual = nodos.find((n) => n.id === id)?.nombre ?? ''
+  // Si el nombre anterior era de varios nodos o reservado, no se sabe a quién apuntan las referencias: se dejan.
+  const antes = nombreMalo(nodos, id, actual) ? '' : igual(actual)
   const cambiar = (t: Valor) => (typeof t === 'string' && antes && nombre.trim() ? t.replace(REFERENCIA, (todo, ref: string) => (igual(ref) === antes ? `{{${nombre.trim()}}}` : todo)) : t)
   return nodos.map((n) => ({
     ...n,

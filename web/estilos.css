@@ -123,6 +123,7 @@ dialog::backdrop { background: rgb(10 14 22 / .5); }
 dialog > * + * { margin-top: 12px; }
 dialog > header { display: flex; align-items: center; justify-content: space-between; }
 dialog h2 { font-size: 18px; }
+dialog h2:focus { outline: 0; }
 dialog h3 { margin-top: 18px; }
 .tenue { color: var(--tenue); }
 .tarjetas { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }

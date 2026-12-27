@@ -1,30 +1,30 @@
 import { useId, useRef, useState, type Dispatch } from 'react'
 import { camposVisibles, TIPOS, type Campo, type Flujo, type Nodo, type Valor } from '../shared/flujo.ts'
-import { borrar, configurar, type Accion, type Editor } from './estado.ts'
+import { borrar, configurar, nombreMalo, type Accion, type Editor } from './estado.ts'
 import { Icono } from './iconos.tsx'
 
-type Props = { editor: Editor; enviar: Dispatch<Accion>; ia: string | null | undefined }
+type Props = { editor: Editor; enviar: Dispatch<Accion>; ia: string | null | undefined | false }
 
 export function Panel({ editor: { flujo, seleccion }, enviar, ia }: Props) {
   const nodo = seleccion.length === 1 ? flujo.nodos.find((n) => n.id === seleccion[0]) : undefined
   const conexion = seleccion.length === 1 ? flujo.conexiones.find((c) => c.id === seleccion[0]) : undefined
   const eliminar = (texto: string) => <button type="button" className="peligro" onClick={() => enviar({ tipo: 'cambiar', cambio: (f) => borrar(f, seleccion) })}>{texto}</button>
 
-  if (nodo) return <aside className="panel" aria-label="Configurar el nodo"><FormularioNodo key={nodo.id} nodo={nodo} flujo={flujo} enviar={enviar} ia={ia} />{eliminar('Borrar nodo')}</aside>
+  if (nodo) return <aside className="panel nokey" aria-label="Configurar el nodo"><FormularioNodo key={nodo.id} nodo={nodo} flujo={flujo} enviar={enviar} ia={ia} />{eliminar('Borrar nodo')}</aside>
   if (conexion) {
     const desde = flujo.nodos.find((n) => n.id === conexion.desde)!
     const salida = TIPOS[desde.tipo].salidas.find(([s]) => s === conexion.salida)?.[1]
     return (
-      <aside className="panel" aria-label="Conexión">
+      <aside className="panel nokey" aria-label="Conexión">
         <h2>Conexión</h2>
         <p>De <strong>{desde.nombre}</strong>{salida && <> (salida «{salida}»)</>} a <strong>{flujo.nodos.find((n) => n.id === conexion.hasta)?.nombre}</strong>.</p>
         {eliminar('Borrar conexión')}
       </aside>
     )
   }
-  if (seleccion.length) return <aside className="panel" aria-label="Selección"><h2>{seleccion.length} elementos elegidos</h2>{eliminar('Borrar los elegidos')}</aside>
+  if (seleccion.length) return <aside className="panel nokey" aria-label="Selección"><h2>{seleccion.length} elementos elegidos</h2>{eliminar('Borrar los elegidos')}</aside>
   return (
-    <aside className="panel" aria-label="Ajustes del flujo">
+    <aside className="panel nokey" aria-label="Ajustes del flujo">
       <h2>Ajustes del flujo</h2>
       <label className="casilla">
         <input type="checkbox" checked={flujo.langsmith} onChange={(ev) => { const langsmith = ev.target.checked; enviar({ tipo: 'cambiar', cambio: (f) => ({ ...f, langsmith }) }) }} />
@@ -33,7 +33,7 @@ export function Panel({ editor: { flujo, seleccion }, enviar, ia }: Props) {
       <h3>Inteligencia artificial</h3>
       {ia ? <p>Conectada: <strong>{ia}</strong>.</p> : ia === null
         ? <p>No hay ninguna conectada. Puedes dibujar, guardar y crear el código igual. Solo hace falta si escribes «Instrucciones para la IA» en un nodo.</p>
-        : <p>Todavía no se sabe si hay una conectada.</p>}
+        : <p>{ia === false ? 'No se pudo comprobar si hay una conectada. Guarda el flujo y recarga la página para intentarlo otra vez.' : 'Comprobando…'}</p>}
       <h3>Cómo se usa</h3>
       <ul>
         <li>Pulsa un nodo para configurarlo.</li>
@@ -53,10 +53,7 @@ function FormularioNodo({ nodo, flujo, enviar, ia }: { nodo: Nodo; flujo: Flujo;
   return (
     <>
       <header><Icono tipo={nodo.tipo} /><div><h2>{def.etiqueta}</h2><p>{def.resumen}</p></div></header>
-      <div className="campo">
-        <label htmlFor={`${id}-nombre`}>Nombre</label>
-        <input id={`${id}-nombre`} value={nodo.nombre} maxLength={60} autoComplete="off" onChange={(ev) => enviar({ tipo: 'renombrar', id: nodo.id, nombre: ev.target.value })} />
-      </div>
+      <CampoNombre nodo={nodo} nodos={flujo.nodos} enviar={enviar} />
       {camposVisibles(nodo).map((c) => <CampoNodo key={c.clave} campo={c} valor={nodo.config[c.clave] ?? c.defecto} poner={(v) => poner(c.clave, v)} datos={datos} />)}
       {def.admiteNotas && (
         <div className="campo aparte">
@@ -67,6 +64,26 @@ function FormularioNodo({ nodo, flujo, enviar, ia }: { nodo: Nodo; flujo: Flujo;
         </div>
       )}
     </>
+  )
+}
+
+/** Un nombre que no vale no entra en el flujo: así las referencias de otros nodos nunca cambian de destino. */
+function CampoNombre({ nodo, nodos, enviar }: { nodo: Nodo; nodos: Nodo[]; enviar: Dispatch<Accion> }) {
+  const id = useId()
+  const [borrador, setBorrador] = useState<string>()
+  const antes = useRef(nodo.nombre)
+  const malo = borrador === undefined ? undefined : nombreMalo(nodos, nodo.id, borrador)
+  const cambiar = (texto: string) => {
+    setBorrador(texto)
+    enviar({ tipo: 'renombrar', id: nodo.id, nombre: nombreMalo(nodos, nodo.id, texto) ? antes.current : texto })
+  }
+  return (
+    <div className="campo">
+      <label htmlFor={id}>Nombre</label>
+      <input id={id} value={borrador ?? nodo.nombre} maxLength={60} autoComplete="off" aria-invalid={!!malo} aria-describedby={malo ? `${id}-malo` : undefined}
+        onFocus={() => { antes.current = nodo.nombre }} onChange={(ev) => cambiar(ev.target.value)} onBlur={() => setBorrador(undefined)} />
+      {malo && <small id={`${id}-malo`} className="error" role="alert">{malo} Se conserva «{antes.current}».</small>}
+    </div>
   )
 }
 
