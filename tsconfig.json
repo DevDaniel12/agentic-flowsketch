@@ -1,0 +1,5 @@
+{
+  "extends": "./template/tsconfig.json",
+  "compilerOptions": { "jsx": "react-jsx", "lib": ["es2024", "dom", "dom.iterable"], "types": ["node", "vite/client"] },
+  "include": ["shared", "server", "web", "tests", "template/src/lib", "vite.config.ts"]
+}

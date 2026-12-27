@@ -1,0 +1,135 @@
+import { existsSync } from 'node:fs'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { Aviso, leerFlujo, nombreArchivo, revisarFlujo } from '../shared/flujo.ts'
+import { crearProyecto, RAIZ } from './codigo.ts'
+import { dibujar, elegirIA, programar, type IA } from './ia.ts'
+import { comprobar, guardarProyecto } from './proyecto.ts'
+
+type Opciones = { ia?: IA; datos?: string; estaticos?: (p: IncomingMessage, r: ServerResponse) => void }
+
+async function leerCuerpo(p: IncomingMessage): Promise<Record<string, unknown>> {
+  const partes: Buffer[] = []
+  let total = 0
+  for await (const parte of p) {
+    total += (parte as Buffer).length
+    if (total > 2_000_000) throw new Aviso('El flujo es demasiado grande.')
+    partes.push(parte as Buffer)
+  }
+  try {
+    const dato: unknown = JSON.parse(Buffer.concat(partes).toString('utf8'))
+    if (dato && typeof dato === 'object') return dato as Record<string, unknown>
+  } catch { /* se avisa abajo */ }
+  throw new Aviso('La petición no tiene el formato esperado.')
+}
+
+const TIPOS_ARCHIVO: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' }
+
+async function servirDist(p: IncomingMessage, r: ServerResponse): Promise<void> {
+  const base = path.join(RAIZ, 'dist')
+  const ruta = path.join(base, decodeURIComponent(new URL(p.url ?? '/', 'http://x').pathname))
+  const archivo = ruta.startsWith(base + path.sep) && path.extname(ruta) ? ruta : path.join(base, 'index.html')
+  const datos = await readFile(archivo).catch(() => null)
+  if (!datos) return void r.writeHead(404).end()
+  r.setHeader('Content-Type', TIPOS_ARCHIVO[path.extname(archivo)] ?? 'application/octet-stream')
+  r.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+  r.end(datos)
+}
+
+export function crearServidor({ ia, datos = RAIZ, estaticos = (p, r) => void servirDist(p, r).catch(() => r.writeHead(400).end()) }: Opciones = {}) {
+  const flujos = path.join(datos, 'flujos')
+  const proyectos = path.join(datos, 'proyectos')
+  const conIA = (): IA => {
+    if (!ia) throw new Aviso('No hay ninguna IA conectada. Define ANTHROPIC_API_KEY o instala Claude Code, y reinicia FlowSketch.')
+    return ia
+  }
+
+  async function api(p: IncomingMessage, ruta: string, senal: AbortSignal): Promise<unknown> {
+    if (p.method === 'GET' && ruta === '/api/estado') return { ia: ia?.nombre ?? null }
+    if (p.method === 'GET' && ruta === '/api/flujos') {
+      const archivos = (await readdir(flujos).catch(() => [])).filter((a) => a.endsWith('.json'))
+      return Promise.all(archivos.map(async (a) => ({ archivo: a.slice(0, -5), nombre: await readFile(path.join(flujos, a), 'utf8').then((t) => String(JSON.parse(t).nombre)).catch(() => a) })))
+    }
+    const uno = ruta.match(/^\/api\/flujos\/([a-z0-9-]+)$/)
+    if (p.method === 'GET' && uno) {
+      const t = await readFile(path.join(flujos, `${uno[1]}.json`), 'utf8').catch(() => { throw new Aviso('Ese flujo ya no existe.') })
+      return leerFlujo(JSON.parse(t))
+    }
+    if (p.method !== 'POST') return undefined
+    const cuerpo = await leerCuerpo(p)
+    const flujo = leerFlujo(cuerpo.flujo)
+
+    if (ruta === '/api/flujos') {
+      const nombre = nombreArchivo(flujo.nombre)
+      if (!nombre) throw new Aviso('Ponle un nombre al flujo.')
+      const destino = path.join(flujos, `${nombre}.json`)
+      if (existsSync(destino) && JSON.parse(await readFile(destino, 'utf8')).id !== flujo.id) throw new Aviso('Otro flujo guardado ya usa ese nombre. Cambia el nombre de este.')
+      await mkdir(flujos, { recursive: true })
+      await writeFile(destino, `${JSON.stringify(flujo, null, 2)}\n`)
+      return { archivo: nombre }
+    }
+    if (ruta === '/api/dibujar') {
+      if (typeof cuerpo.peticion !== 'string' || !cuerpo.peticion.trim()) throw new Aviso('Escribe qué quieres que haga el flujo.')
+      return dibujar(conIA(), flujo, cuerpo.peticion.slice(0, 10_000), senal)
+    }
+    if (ruta === '/api/codigo') {
+      const problemas = revisarFlujo(flujo)
+      if (problemas.length) throw new Aviso(problemas[0]!.mensaje)
+      let resumen = ''
+      let archivos = crearProyecto(flujo)
+      if (flujo.nodos.some((n) => n.notas.trim())) {
+        const r = await programar(conIA(), flujo, (propias) => comprobar(crearProyecto(flujo, propias)), senal)
+        archivos = crearProyecto(flujo, r.propias)
+        resumen = r.resumen
+      } else {
+        const errores = await comprobar(archivos)
+        if (errores) throw new Error(`El código creado tiene errores:\n${errores}`)
+      }
+      return { ...(await guardarProyecto(flujo, archivos, cuerpo.confirmar === true, proyectos)), resumen, codigo: archivos['src/grafo.ts'] }
+    }
+    return undefined
+  }
+
+  return createServer(async (p, r) => {
+    r.setHeader('X-Content-Type-Options', 'nosniff')
+    // Solo este equipo y solo esta página: otra web abierta en el navegador no puede usar la API.
+    const host = p.headers.host ?? ''
+    if (!/^(127\.0\.0\.1|localhost):\d+$/.test(host)) return void r.writeHead(403).end()
+    const ruta = new URL(p.url ?? '/', 'http://x').pathname
+    if (!ruta.startsWith('/api/')) return estaticos(p, r)
+    const responder = (codigo: number, dato: unknown) => {
+      if (!r.destroyed) r.writeHead(codigo, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }).end(JSON.stringify(dato))
+    }
+    if (p.method !== 'GET' && (p.headers.origin !== `http://${host}` || !p.headers['content-type']?.startsWith('application/json'))) return responder(403, { error: 'Petición no permitida.' })
+    const corte = new AbortController()
+    r.on('close', () => { if (!r.writableFinished) corte.abort() })
+    try {
+      const dato = await api(p, ruta, corte.signal)
+      responder(dato === undefined ? 404 : 200, dato ?? { error: 'No existe.' })
+    } catch (error) {
+      if (corte.signal.aborted) return
+      if (error instanceof Aviso) return responder(400, { error: error.message })
+      console.error(error)
+      responder(500, { error: 'Algo falló en FlowSketch. El detalle está en la terminal.' })
+    }
+  })
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  let estaticos: Opciones['estaticos']
+  if (process.argv.includes('--dev')) {
+    const { createServer: crearVite } = await import('vite')
+    const vite = await crearVite({ server: { middlewareMode: true }, appType: 'spa' })
+    estaticos = (p, r) => vite.middlewares(p, r)
+  }
+  const puerto = Number(process.env.PORT ?? 5180)
+  const ia = elegirIA()
+  const servidor = crearServidor({ ia, estaticos })
+  servidor.on('error', (e: NodeJS.ErrnoException) => {
+    console.error(e.code === 'EADDRINUSE' ? `El puerto ${puerto} está ocupado. Usa otro con la variable PORT.` : e)
+    process.exit(1)
+  })
+  servidor.listen(puerto, '127.0.0.1', () => console.log(`FlowSketch está en http://localhost:${puerto}\nIA: ${ia?.nombre ?? 'sin conectar'}`))
+}

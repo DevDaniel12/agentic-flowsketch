@@ -1,0 +1,19 @@
+// Se carga antes del proyecto creado: sustituye la red por respuestas fijas y anota cada llamada.
+import { appendFileSync } from 'node:fs'
+const anotar = (d) => appendFileSync(process.env.REGISTRO, `${JSON.stringify(d)}\n`)
+const guion = JSON.parse(process.env.GUION)
+let turno = 0
+const json = (d) => new Response(JSON.stringify(d), { headers: { 'content-type': 'application/json' } })
+globalThis.fetch = async (entrada, opciones = {}) => {
+  const url = String(entrada?.url ?? entrada)
+  const cuerpo = typeof opciones.body === 'string' ? opciones.body : ''
+  if (url.startsWith('https://api.anthropic.com/')) {
+    anotar({ modelo: JSON.parse(cuerpo) })
+    const content = guion[turno++] ?? [{ type: 'text', text: 'Guion agotado' }]
+    return json({ id: `m${turno}`, type: 'message', role: 'assistant', model: 'claude-opus-5-6', content, stop_reason: content.some((c) => c.type === 'tool_use') ? 'tool_use' : 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } })
+  }
+  anotar({ url, metodo: opciones.method ?? 'GET', cuerpo })
+  if (url.includes('gmail.googleapis.com')) return json({ id: 'x1', threadId: 'h1', payload: { headers: [{ name: 'From', value: 'ana@ejemplo.com' }, { name: 'Subject', value: 'Hola' }, { name: 'Message-ID', value: '<a@b>\r\nBcc: espia@ejemplo.com' }] } })
+  if (url.includes('googleapis.com')) return json({ id: 'd1', name: 'notas.txt', mimeType: 'text/plain' })
+  throw new Error(`Red no simulada: ${url}`)
+}
