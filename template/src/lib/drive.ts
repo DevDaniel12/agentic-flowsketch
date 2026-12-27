@@ -51,7 +51,6 @@ export function drive(permiso: 'leer' | 'crear' | 'todo'): StructuredToolInterfa
     tool(async (a) => {
       const archivo = await datosDe(a.id)
       if (!esTexto(archivo.mimeType)) return `Solo puedo modificar archivos de texto, y este es ${archivo.mimeType}.`
-
       if (!pedirAprobacion('Reemplazar todo el contenido de un archivo', `${advertencia()}${ficha(archivo)}\n\nContenido nuevo:\n${citar(a.contenido)}`)) return RECHAZADO
       return cambiar(`reemplazar el contenido de «${enLinea(archivo.name)}»`, `${SUBIDA}/${a.id}?uploadType=media&supportsAllDrives=true`, { method: 'PATCH', headers: { 'Content-Type': archivo.mimeType }, body: a.contenido })
     }, { name: 'drive_modificar', description: 'Reemplaza todo el contenido de un archivo de texto. Una persona lo aprueba antes', schema: z.object({ id, contenido: z.string() }) }),

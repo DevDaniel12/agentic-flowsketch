@@ -118,6 +118,20 @@ test('proyectos creados en marcha', { concurrency: 4 }, async (t) => {
       assert.match(segundo, /^In-Reply-To: <a@b>\r$/m)
       assert.equal(JSON.parse(r.escrituras[1]!.cuerpo!).threadId, 'h1')
     }),
+    t.test('dos envíos a la vez y otro después: cada uno sale una sola vez', async () => {
+      const envio = (n: string) => usa(n, 'gmail_enviar', { para: `${n}@x.com`, asunto: 'A', texto: n })
+      const r = await ejecutar(correo(), [[envio('a'), envio('b')], [envio('c')], [dice('Listo')]], ['si', 'si', 'si'])
+      assert.deepEqual(r.escrituras.map((e) => cabeceras(e).split('\r\n')[0]).sort(), ['To: a@x.com', 'To: b@x.com', 'To: c@x.com'], r.salida)
+      assert.equal(r.aprobaciones, 3, r.salida)
+      assert.equal(r.modelo.length, 3)
+    }),
+    t.test('marcar, destacar y borrar una carpeta dicen lo que harán', async () => {
+      const cambio = (id: string, c: string) => [usa(id, 'gmail_modificar', { id: 'x1', cambio: c })]
+      const r = await ejecutar(conAmbos(), [cambio('a', 'marcar_leido'), cambio('b', 'marcar_no_leido'), cambio('c', 'destacar'), [dice('Sigo')], [usa('d', 'drive_borrar', { id: 'd1' })], [dice('Listo')]], ['si', 'si', 'si', 'no'], {},
+        { ...REAL, 'www.googleapis.com': { ...ARCHIVO, mimeType: 'application/vnd.google-apps.folder' } })
+      assert.deepEqual(r.escrituras.map((e) => e.cuerpo), ['{"removeLabelIds":["UNREAD"]}', '{"addLabelIds":["UNREAD"]}', '{"addLabelIds":["STARRED"]}'], r.salida)
+      assert.deepEqual([...r.salida.matchAll(/── (.*) ──/g)].map((m) => m[1]), ['Marcar un correo como leído', 'Marcar un correo como no leído', 'Destacar un correo', 'Mover una carpeta y todo su contenido a la papelera'])
+    }),
     t.test('con «sí», cada acción se hace una sola vez y la aprobación muestra el elemento real', async () => {
       const r = await ejecutar(conAmbos(), CINCO, ['si', 'sí', 'SI', ' si ', 'si'], {}, REAL)
       assert.equal(r.codigo, 0, r.salida)
