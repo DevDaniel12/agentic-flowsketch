@@ -1,0 +1,95 @@
+import { ReactFlowProvider } from '@xyflow/react'
+import { useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState } from 'react'
+import { vacio } from '../shared/ejemplos.ts'
+import type { Flujo } from '../shared/flujo.ts'
+import { guardarFlujo, mensajeDe, pedirEstado } from './api.ts'
+import { DialogoAbrir, DialogoCodigo, DialogoDescartar } from './Dialogos.tsx'
+import { abrir, hayCambios, reducir } from './estado.ts'
+import { Lienzo, Paleta } from './Lienzo.tsx'
+import { Panel } from './Panel.tsx'
+
+type Dialogo = { tipo: 'abrir' } | { tipo: 'descartar'; seguir: () => void } | { tipo: 'codigo'; flujo: Flujo }
+
+export function App() {
+  const [editor, enviar] = useReducer(reducir, undefined, () => abrir(vacio(), false))
+  const [dialogo, setDialogo] = useState<Dialogo | undefined>({ tipo: 'abrir' })
+  const [ia, setIA] = useState<string | null | false>()
+  const [guardando, setGuardando] = useState(false)
+  const [error, setError] = useState('')
+  const { flujo } = editor
+  const cambios = hayCambios(editor)
+  const ultimo = useRef(flujo)
+  useLayoutEffect(() => { ultimo.current = flujo }, [flujo])
+  const cerrar = () => setDialogo(undefined)
+
+  useEffect(() => { pedirEstado().then((e) => setIA(e.ia), () => setIA(false)) }, [])
+
+  const guardar = async (flujo = ultimo.current) => {
+    setGuardando(true)
+    try {
+      await guardarFlujo(flujo)
+      enviar({ tipo: 'guardado', flujo })
+      setError('')
+    } finally {
+      setGuardando(false)
+    }
+  }
+  const avisar = (e: unknown) => setError(`No se guardó el flujo. ${mensajeDe(e)} Tus cambios siguen en esta pestaña: no la cierres.`)
+  const guardarAqui = () => void guardar().catch(avisar)
+  // Un proyecto sin su flujo guardado no se podría volver a crear desde el editor.
+  const crear = async () => {
+    try {
+      let f = flujo
+      // Si se edita mientras se guarda, se guarda otra vez: el código sale siempre de lo que se ve.
+      if (cambios || !editor.enDisco) do { f = ultimo.current; await guardar(f) } while (f !== ultimo.current)
+      setDialogo({ tipo: 'codigo', flujo: f })
+    } catch (e) { avisar(e) }
+  }
+
+  const elegir = (nuevo: Flujo, enDisco: boolean) => {
+    const seguir = () => { enviar({ tipo: 'abrir', flujo: nuevo, enDisco }); setError(''); cerrar() }
+    if (cambios) setDialogo({ tipo: 'descartar', seguir })
+    else seguir()
+  }
+
+  const alPulsar = useEffectEvent((ev: KeyboardEvent) => {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.key.toLowerCase() !== 's') return
+    ev.preventDefault()
+    if (!dialogo && !guardando) guardarAqui()
+  })
+  // Al cerrar la pestaña solo el navegador puede avisar.
+  const alSalir = useEffectEvent((ev: BeforeUnloadEvent) => { if (cambios) ev.preventDefault() })
+  useEffect(() => {
+    const tecla = (ev: KeyboardEvent) => alPulsar(ev)
+    const salir = (ev: BeforeUnloadEvent) => alSalir(ev)
+    addEventListener('keydown', tecla)
+    addEventListener('beforeunload', salir)
+    return () => { removeEventListener('keydown', tecla); removeEventListener('beforeunload', salir) }
+  }, [])
+
+  return (
+    <div className="app">
+      <header className="barra">
+        <h1><img src="/icono.svg" alt="" width="26" height="26" /><span>FlowSketch</span></h1>
+        <input className="nombre" aria-label="Nombre del flujo" placeholder="Nombre del flujo" maxLength={80} autoComplete="off" value={flujo.nombre}
+          onChange={(ev) => { const nombre = ev.target.value; enviar({ tipo: 'cambiar', cambio: (f) => ({ ...f, nombre }) }) }} />
+        <span className={`estado${cambios ? ' pendiente' : ''}`} role="status">{guardando ? 'Guardando…' : cambios ? 'Cambios sin guardar' : editor.enDisco ? 'Guardado' : 'Nuevo, sin guardar'}</span>
+        {ia !== undefined && ia !== false && <span className={`ia${ia ? ' conectada' : ''}`} title="La IA que puede adaptar el código de los nodos">{ia ? `IA: ${ia}` : 'Sin IA conectada'}</span>}
+        <button type="button" onClick={() => setDialogo({ tipo: 'abrir' })}>Abrir</button>
+        <button type="button" disabled={guardando} onClick={guardarAqui} title="Ctrl+S">Guardar</button>
+        <button type="button" className="principal" disabled={guardando} title="Guarda el flujo y crea su proyecto" onClick={() => void crear()}>Crear código</button>
+      </header>
+      {error && <div className="aviso-error" role="alert"><span>{error}</span><button type="button" className="cerrar" aria-label="Cerrar el aviso" onClick={() => setError('')}>×</button></div>}
+      <ReactFlowProvider key={editor.apertura}>
+        <div className="zona">
+          <Paleta editor={editor} enviar={enviar} />
+          <Lienzo editor={editor} enviar={enviar} bloqueado={!!dialogo} />
+          <Panel editor={editor} enviar={enviar} ia={ia} />
+        </div>
+      </ReactFlowProvider>
+      {dialogo?.tipo === 'abrir' && <DialogoAbrir elegir={elegir} cerrar={cerrar} />}
+      {dialogo?.tipo === 'descartar' && <DialogoDescartar nombre={flujo.nombre} guardar={guardar} avisar={avisar} seguir={dialogo.seguir} cerrar={cerrar} />}
+      {dialogo?.tipo === 'codigo' && <DialogoCodigo flujo={dialogo.flujo} cerrar={cerrar} />}
+    </div>
+  )
+}
