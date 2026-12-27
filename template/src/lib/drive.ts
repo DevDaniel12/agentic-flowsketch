@@ -1,10 +1,10 @@
 import type { StructuredToolInterface } from '@langchain/core/tools'
 import { tool } from 'langchain'
-import { extractText, getDocumentProxy } from 'unpdf'
 import { z } from 'zod'
 import { citar, enLinea, pedirAprobacion, RECHAZADO } from './aprobacion.ts'
 import { advertencia, cambiar, enviarJson, google } from './google.ts'
 import { comoDatos } from './herramienta.ts'
+import { textoDePdf } from './pdf.ts'
 
 const API = 'https://www.googleapis.com/drive/v3/files'
 const SUBIDA = 'https://www.googleapis.com/upload/drive/v3/files'
@@ -35,7 +35,11 @@ export function drive(permiso: 'leer' | 'crear' | 'todo'): StructuredToolInterfa
       if (esTexto(archivo.mimeType)) return comoDatos(await (await google(`${API}/${a.id}?alt=media`)).text())
       if (archivo.mimeType === 'application/pdf') {
         const datos = new Uint8Array(await (await google(`${API}/${a.id}?alt=media`)).arrayBuffer())
-        return comoDatos((await extractText(await getDocumentProxy(datos), { mergePages: true })).text)
+        try {
+          return comoDatos(await textoDePdf(datos))
+        } catch (error) {
+          return `No pude leer este PDF: ${enLinea((error as Error).message)}.`
+        }
       }
       return `No puedo leer archivos de tipo ${archivo.mimeType}.`
     }, { name: 'drive_leer', description: 'Lee el texto de un documento, hoja, presentación, PDF o archivo de texto', schema: z.object({ id }) }),

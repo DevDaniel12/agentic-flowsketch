@@ -16,7 +16,8 @@ type Nota = { url?: string; metodo?: string; cuerpo?: string; modelo?: { message
 
 const SESION = { access_token: 'llave-secreta', refresh_token: 'renovacion-secreta', expiry_date: Date.now() + 3_600_000 }
 const entorno = (registro: string, extra: Record<string, string> = {}) => ({
-  ...process.env, REGISTRO: registro, ANTHROPIC_API_KEY: 'x', GOOGLE_CLIENT_ID: 'cliente', GOOGLE_CLIENT_SECRET: 'clave-secreta', LANGSMITH_TRACING: 'false', ...extra,
+  // Las variables de LangSmith de quien ejecuta las pruebas no deben enviar nada fuera.
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^LANG(SMITH|CHAIN)_/.test(k))), REGISTRO: registro, ANTHROPIC_API_KEY: 'x', GOOGLE_CLIENT_ID: 'cliente', GOOGLE_CLIENT_SECRET: 'clave-secreta', LANGSMITH_TRACING: 'false', ...extra,
 })
 const SIMULADOR = ['--import', pathToFileURL(path.join(RAIZ, 'tests/simulador.mjs')).href]
 
@@ -231,6 +232,14 @@ test('proyectos creados en marcha', { concurrency: 4 }, async (t) => {
     t.test('Drive: modificar y borrar piden aprobación', async () => {
       const r = await ejecutar(conDrive(), [[usa('a', 'drive_modificar', { id: 'd1', contenido: 'nuevo' })], [usa('b', 'drive_borrar', { id: 'd1' })], [dice('Listo')]], ['no', 'si'])
       assert.deepEqual(r.escrituras.map((e) => [e.metodo, e.cuerpo]), [['PATCH', '{"trashed":true}']], r.salida)
+    }),
+    t.test('Drive: lee un PDF, y uno dañado no detiene el flujo', async () => {
+      const guion = [[usa('a', 'drive_leer', { id: 'd1' })], [dice('Listo')]]
+      const red = (contenido: string) => ({ 'alt=media': contenido, 'www.googleapis.com': { ...ARCHIVO, mimeType: 'application/pdf' } })
+      const [bueno, malo] = await Promise.all([pdf('hola desde Drive').toString(), 'esto no es un PDF'].map((c) => ejecutar(conDrive(), guion, [], {}, red(c))))
+      assert.match(JSON.stringify(bueno!.modelo[1]), /hola desde Drive/, bueno!.salida)
+      assert.match(JSON.stringify(malo!.modelo[1]), /No pude leer este PDF/, malo!.salida)
+      assert.deepEqual([bueno!.codigo, malo!.codigo], [0, 0])
     }),
     t.test('documentos: busca en Markdown y PDF, responde y espera aprobación', async () => {
       const r = await ejecutar(correo(0), [[dice('El gato duerme.')]], ['si'], { 'documentos/a.md': 'Los saludos: hola a todos.', 'documentos/b.pdf': pdf('hola desde un PDF') })

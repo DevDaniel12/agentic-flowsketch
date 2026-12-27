@@ -119,7 +119,7 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   const proveedores = new Set(f.nodos.filter(usaModelo).map((n) => n.config.proveedor as Proveedor))
   const documentos = f.nodos.filter((n) => n.tipo === 'documentos')
 
-  const libs = ['aprobacion', 'estado', ...(proveedores.size ? ['modelo'] : []), ...(documentos.length ? ['documentos', 'pdf'] : []), ...(servicios.size ? ['herramienta'] : []),
+  const libs = ['aprobacion', 'estado', ...(proveedores.size ? ['modelo'] : []), ...(documentos.length ? ['documentos'] : []), ...(documentos.length || servicios.has('drive') ? ['pdf'] : []), ...(servicios.size ? ['herramienta'] : []),
     ...(usaGoogle ? ['google'] : []), ...(servicios.has('gmail') ? ['gmail'] : []), ...(servicios.has('drive') ? ['drive'] : []), ...(servicios.has('web') ? ['navegador'] : [])]
   const base = (r: string) => readFileSync(path.join(RAIZ, 'template', r), 'utf8').replaceAll('\r\n', '\n')
 
