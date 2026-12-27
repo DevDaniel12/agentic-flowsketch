@@ -71,7 +71,7 @@ export const TIPOS: Record<Tipo, Definicion> = {
     etiqueta: 'Documentos', resumen: 'Busca en PDF, Markdown y texto de una carpeta', entrada: true,
     salidas: [['salida', '']], admiteNotas: true,
     campos: [
-      { clave: 'origen', etiqueta: 'Carpetas o enlaces', tipo: 'lista', defecto: '', ayuda: 'La ruta de una carpeta o un enlace.' },
+      { clave: 'origen', etiqueta: 'Carpetas', tipo: 'lista', defecto: 'documentos', ayuda: 'Una por línea. Dentro del proyecto creado.' },
       { clave: 'consulta', etiqueta: 'Qué buscar', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true },
       { clave: 'maximo', etiqueta: 'Fragmentos', tipo: 'numero', defecto: 5, min: 1, max: 20 },
     ],
@@ -190,6 +190,7 @@ const ID = /^[a-z][a-z0-9_]{0,40}$/
 /** Convierte datos ajenos en un flujo con la forma correcta, o lanza un Aviso. No comprueba si el flujo tiene sentido. */
 export function leerFlujo(dato: unknown): Flujo {
   const f = objeto(dato, 'El flujo')
+  if (f.version !== undefined && f.version !== 1) throw new Aviso('Este flujo es de otra versión de FlowSketch y no se puede abrir con esta.')
   const ids = new Set<string>()
   const nodos = lista(f.nodos, 'La lista de nodos', 100).map((v): Nodo => {
     const n = objeto(v, 'Un nodo')
@@ -205,7 +206,7 @@ export function leerFlujo(dato: unknown): Flujo {
       const valor = recibido[c.clave]
       if (valor === undefined) continue
       if (c.tipo === 'numero') {
-        const num = Number(valor)
+        const num = typeof valor === 'number' || typeof valor === 'string' ? Number(valor) : NaN
         if (!Number.isInteger(num) || num < c.min! || num > c.max!) throw new Aviso(`«${c.etiqueta}» debe ser un número entre ${c.min} y ${c.max}.`)
         config[c.clave] = num
       } else {

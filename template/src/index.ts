@@ -52,11 +52,11 @@ async function ejecutar(): Promise<string> {
   const config = { configurable: { thread_id: crypto.randomUUID() }, recursionLimit: MAX_PASOS, signal: parada.signal }
   let estado = await grafo.invoke({ entrada }, config)
   while (isInterrupted<Peticion>(estado)) {
-    const respuestas: Record<string, { aprobado: boolean }> = {}
+    const respuestas: Record<string, { aprobado: boolean; detalle: string }> = {}
     for (const { id, value } of estado[INTERRUPT]) {
       console.log(`\n── ${limpio(value!.titulo)} ──\n${limpio(value!.detalle)}\n`)
       const respuesta = await leer('¿Aprobar? Escribe «si» para aprobar: ')
-      respuestas[id!] = { aprobado: /^\s*s[ií]\s*$/i.test(respuesta) }
+      respuestas[id!] = { aprobado: /^\s*s[ií]\s*$/i.test(respuesta), detalle: value!.detalle }
     }
     estado = await grafo.invoke(new Command({ resume: respuestas }), config)
   }
@@ -73,7 +73,8 @@ try {
   await new Promise((listo) => process.stderr.write(mensaje, listo))
   process.exitCode = 1
 } finally {
-  await cerrar()
+  // Si el navegador no se deja cerrar, el programa termina igual.
+  await cerrar().catch(() => {})
   // Sale sin cerrar antes la entrada, que contaría como una respuesta vacía.
   if (parada.signal.aborted) process.exit(130)
   terminal.close()

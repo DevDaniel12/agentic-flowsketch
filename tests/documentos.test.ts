@@ -8,9 +8,10 @@ import { mock, test, type TestContext } from 'node:test'
 import { setTimeout as esperar } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import zlib from 'node:zlib'
 import { crearProyecto, RAIZ } from '../server/codigo.ts'
 import { EJEMPLOS } from '../shared/ejemplos.ts'
-import { buscarPorPalabras } from '../template/src/lib/documentos.ts'
+import { buscarPorPalabras, descifrar } from '../template/src/lib/documentos.ts'
 
 type Modulo = typeof import('../template/src/lib/documentos.ts')
 
@@ -23,7 +24,7 @@ async function proyecto(t: TestContext, archivos: Record<string, string | Buffer
     await fs.mkdir(path.dirname(path.join(dir, ruta)), { recursive: true })
     await fs.writeFile(path.join(dir, ruta), texto)
   }
-  await poner('src/lib/documentos.ts', await fs.readFile(path.join(RAIZ, 'template/src/lib/documentos.ts')))
+  for (const l of ['documentos', 'pdf']) await poner(`src/lib/${l}.ts`, await fs.readFile(path.join(RAIZ, `template/src/lib/${l}.ts`)))
   for (const [r, x] of Object.entries(archivos)) await poner(r, x)
   const modulo = pathToFileURL(path.join(dir, 'src/lib/documentos.ts')).href
   const { buscarDocumentos } = (await import(modulo)) as Modulo
@@ -56,6 +57,47 @@ test('singular y plural coinciden, y las palabras distintas no', () => {
   }
 })
 
+test('primero lo que mejor responde, y nunca más del máximo', () => {
+  const f = ['El gato y otras muchas cosas de la casa y del campo', 'Nada que ver', 'gato gato'].map((texto, i) => ({ archivo: String(i), texto }))
+  assert.deepEqual(buscarPorPalabras(f, 'gatos', 5).map((x) => x.archivo), ['2', '0'])
+  assert.deepEqual(buscarPorPalabras(f, 'gatos', 1).map((x) => x.archivo), ['2'])
+})
+
+test('una pregunta larga sobre muchos documentos no deja parado el programa', () => {
+  const fragmentos = Array.from({ length: 4000 }, (_, i) => ({ archivo: String(i), texto: Array.from({ length: 180 }, (_, j) => `palabra${(i * 7 + j * 13) % 5000}`).join(' ') }))
+  const consulta = Array.from({ length: 1000 }, (_, i) => `palabra${i}`).join(' ')
+  const inicio = performance.now()
+  assert.equal(buscarPorPalabras(fragmentos, consulta, 5).length, 5)
+  const ms = performance.now() - inicio
+  assert.ok(ms < 10_000, `tardó ${ms} ms`)
+})
+
+test('los textos de Windows que no están en UTF-8 se leen bien', () => {
+  const texto = 'La canción tiene garantía: «sí»'
+  const utf16 = Buffer.from(`\ufeff${texto}`, 'utf16le')
+  assert.equal(descifrar(Buffer.from(texto)), texto)
+  assert.equal(descifrar(Buffer.from(texto, 'latin1')), texto)
+  assert.equal(descifrar(utf16), texto)
+  assert.equal(descifrar(Buffer.from(utf16).swap16()), texto)
+})
+
+test('un PDF que no termina se corta, y los demás documentos se leen', async (t) => {
+  const p = await proyecto(t, { 'documentos/a.md': 'El gato uno.', 'documentos/b.pdf': bomba(), 'documentos/c.md': 'El gato dos.', 'documentos/d.pdf': pdf('El gato tres') })
+  const { LIMITES_PDF } = (await import(p.modulo.replace('documentos.ts', 'pdf.ts'))) as typeof import('../template/src/lib/pdf.ts')
+  LIMITES_PDF.espera = 2000
+  const avisos = mock.method(console, 'warn', () => {})
+  t.after(() => avisos.mock.restore())
+  // Si el programa se queda parado, este reloj también, y Ctrl+C no respondería.
+  let peor = 0
+  let antes = performance.now()
+  const reloj = setInterval(() => { peor = Math.max(peor, performance.now() - antes); antes = performance.now() }, 20)
+  const r = await p.buscar('gato')
+  clearInterval(reloj)
+  for (const a of ['a.md', 'c.md', 'd.pdf']) assert.ok(r.includes(`[${a}]`), r)
+  assert.deepEqual(avisos.mock.calls.map((c) => String(c.arguments[0])), ['Aviso: no pude leer «b.pdf»: tarda demasiado en leerse'])
+  assert.ok(peor < 1500, `el programa estuvo parado ${peor} ms`)
+})
+
 test('la segunda ejecución solo lee lo nuevo o cambiado y olvida lo borrado', async (t) => {
   const p = await proyecto(t, { 'documentos/a.md': 'El gato duerme.', 'documentos/sub/b.pdf': pdf('Un perro ladra'), 'documentos/c.txt': 'El loro habla.' })
   const ruta = path.join(p.dir, 'documentos/a.md')
@@ -63,6 +105,7 @@ test('la segunda ejecución solo lee lo nuevo o cambiado y olvida lo borrado', a
   await fs.utimes(ruta, fecha, fecha)
   assert.deepEqual(await leidos(() => p.buscar('gato')), ['a.md', 'b.pdf', 'c.txt'])
   assert.deepEqual(await leidos(async () => assert.match(await p.buscar('perros'), /\[sub\/b\.pdf\]\nUn perro/)), [])
+  assert.match(await p.buscar('loros'), /\[c\.txt\]\nEl loro/)
 
   // Mismo tamaño y misma fecha de modificación: el contenido nuevo se nota igual.
   const antes = await fs.stat(ruta)
@@ -162,24 +205,25 @@ test('si el índice no se puede guardar, la búsqueda responde igual', async (t)
 
 type Paso = [cuando: RegExp, hacer: string | number | null]
 /** Ejecuta «Pregunta a tus documentos». Cada paso espera un texto en la salida y escribe algo; un número espera esos milisegundos y `null` cierra la entrada. */
-async function terminal(t: TestContext, pasos: Paso[], tty = false) {
+async function terminal(t: TestContext, pasos: Paso[], tty = false, { antes = '', colgado = false } = {}) {
   const p = await proyecto(t, { ...crearProyecto(EJEMPLOS[0]!.crear()), 'documentos/a.md': 'Los saludos: hola a todos.', 'registro.jsonl': '' })
   // Con `tty`, readline trata las teclas como en una terminal: Ctrl+C llega como el carácter 3.
-  await p.poner('tty.mjs', tty ? 'process.stdout.isTTY = true; process.stdin.isTTY = true; process.stdin.setRawMode = () => process.stdin' : '')
+  await p.poner('tty.mjs', tty ? 'process.stdout.isTTY = true; process.stdin.isTTY = true; process.stdin.setRawMode = () => process.stdin\n' + antes : antes)
   const importar = (r: string) => ['--import', pathToFileURL(r).href]
   const h = spawn(process.execPath, [...importar(path.join(RAIZ, 'tests/simulador.mjs')), ...importar(path.join(p.dir, 'tty.mjs')), 'src/index.ts'], {
     cwd: p.dir, timeout: 60_000,
-    env: { ...process.env, REGISTRO: path.join(p.dir, 'registro.jsonl'), GUION: JSON.stringify([[{ type: 'text', text: 'RESPUESTA' }]]), ANTHROPIC_API_KEY: 'x', LANGSMITH_TRACING: 'false' },
+    env: { ...process.env, REGISTRO: path.join(p.dir, 'registro.jsonl'), GUION: JSON.stringify([[{ type: 'text', text: 'RESPUESTA' }]]), ANTHROPIC_API_KEY: 'x', LANGSMITH_TRACING: 'false', ...(colgado && { COLGADO: '1' }) },
   })
   let salida = ''
   const leer = (d: Buffer) => { salida += d.toString() }
   h.stdout.on('data', leer)
   h.stderr.on('data', leer)
-  const fin = new Promise((ok) => h.on('close', ok))
+  let acabado = false
+  const fin = new Promise((ok) => h.on('close', (c) => { acabado = true; ok(c) }))
   let desde = 0
   for (const [cuando, que] of pasos) {
-    while (!cuando.test(salida.slice(desde)) && h.exitCode === null) await esperar(20)
-    if (h.exitCode !== null) break
+    while (!cuando.test(salida.slice(desde)) && !acabado) await esperar(20)
+    if (acabado) assert.fail(`El programa acabó antes de ${cuando}:\n${salida}`)
     desde = salida.length
     if (typeof que === 'number') await esperar(que)
     else if (que === null) h.stdin.end()
@@ -228,6 +272,18 @@ test('la terminal de un proyecto creado', { concurrency: 4 }, async (t) => {
       assert.doesNotMatch(r.salida, /No encontré/)
       assert.equal(r.modelo.length, 0)
     }),
+    ...[false, true].map((tty) => t.test(`un texto pegado que llega en dos trozos se usa entero (tty: ${tty})`, async (t) => {
+      const antes = "process.stdin.once('data', () => setTimeout(() => process.stdin.emit('data', Buffer.from('si\\n')), 60))"
+      const r = await terminal(t, [[PIDE, 'hola\n'], [APRUEBA, null]], tty, { antes })
+      assert.equal(r.pregunta, 'hola\nsi', r.salida)
+      assert.match(r.salida, /Descartaste la respuesta/)
+    })),
+    t.test('Ctrl+C mientras contesta el modelo detiene el flujo', async (t) => {
+      const r = await terminal(t, [[PIDE, 'hola\r'], [/EL MODELO NO CONTESTA/, '\x03']], true, { colgado: true })
+      assert.equal(r.codigo, 130, r.salida)
+      assert.match(r.salida, /lo detuviste con Ctrl\+C/)
+      assert.equal(r.modelo.length, 1)
+    }),
     t.test('Ctrl+C en una aprobación detiene el flujo', async (t) => {
       const r = await terminal(t, [[PIDE, 'hola\r'], [APRUEBA, 's\x03']], true)
       assert.equal(r.codigo, 130, r.salida)
@@ -241,11 +297,14 @@ test('la terminal de un proyecto creado', { concurrency: 4 }, async (t) => {
   ])
 })
 
-function pdf(texto: string): Buffer {
-  const dibujo = `BT /F1 12 Tf 50 100 Td (${texto}) Tj ET`
-  const objetos = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>', `<</Length ${dibujo.length}>>stream\n${dibujo}\nendstream`, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>']
+/** Un PDF pequeño que se convierte en 200 MB al abrirlo. */
+const bomba = () => pdf('', zlib.deflateSync(Buffer.alloc(200_000_000, 'BT /F1 12 Tf 50 100 Td (hola) Tj ET\n'), { level: 1 }).toString('latin1'))
+
+function pdf(texto: string, comprimido?: string): Buffer {
+  const dibujo = comprimido ?? `BT /F1 12 Tf 50 100 Td (${texto}) Tj ET`
+  const objetos = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Kids[3 0 R]/Count 1>>', '<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>', `<</Length ${dibujo.length}${comprimido ? '/Filter/FlateDecode' : ''}>>stream\n${dibujo}\nendstream`, '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>']
   let s = '%PDF-1.4\n'
   const pos = objetos.map((o, i) => { const p = s.length; s += `${i + 1} 0 obj\n${o}\nendobj\n`; return p })
   const x = s.length
-  return Buffer.from(`${s}xref\n0 6\n0000000000 65535 f \n${pos.map((p) => `${String(p).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size 6/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`)
+  return Buffer.from(`${s}xref\n0 6\n0000000000 65535 f \n${pos.map((p) => `${String(p).padStart(10, '0')} 00000 n \n`).join('')}trailer<</Size 6/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`, 'latin1')
 }

@@ -1,6 +1,6 @@
 // El estado del editor, en un solo sitio. Todo cambio del flujo pasa por `conFlujo`.
 import type { Connection, Edge, EdgeChangeset, Node, NodeChangeset } from '@xyflow/react'
-import { configInicial, REFERENCIA, TIPOS, type Conexion, type Flujo, type Nodo, type Salida, type Tipo, type Valor } from '../shared/flujo.ts'
+import { admiteVarias, configInicial, REFERENCIA, salidasDe, TIPOS, type Conexion, type Flujo, type Nodo, type Salida, type Tipo, type Valor } from '../shared/flujo.ts'
 
 export type NodoVista = Node<Nodo, 'nodo'>
 type Punto = { x: number; y: number }
@@ -28,7 +28,10 @@ export type Accion =
   | { tipo: 'nodos'; cambios: NodeChangeset<NodoVista> }
   | { tipo: 'conexiones'; cambios: EdgeChangeset<Edge> }
 
-export const abrir = (flujo: Flujo, enDisco: boolean, apertura = 0): Editor => ({ flujo, guardado: flujo, enDisco, apertura, seleccion: [], medidas: {}, arrastre: {} })
+/** Un nodo puede tener el id «constructor»: estos objetos no heredan nada. */
+const sinPrototipo = <T,>(r?: Record<string, T>): Record<string, T> => Object.assign(Object.create(null), r)
+
+export const abrir = (flujo: Flujo, enDisco: boolean, apertura = 0): Editor => ({ flujo, guardado: flujo, enDisco, apertura, seleccion: [], medidas: sinPrototipo(), arrastre: sinPrototipo() })
 export const hayCambios = (e: Editor) => e.flujo !== e.guardado
 
 function conFlujo(e: Editor, flujo: Flujo): Editor {
@@ -56,8 +59,8 @@ export function reducir(e: Editor, a: Accion): Editor {
       return { ...conFlujo(e, { ...e.flujo, nodos: renombrar(renombre.nodos, a.id, a.nombre) }), renombre }
     }
     case 'nodos': {
-      const medidas = { ...e.medidas }
-      const arrastre = { ...e.arrastre }
+      const medidas = sinPrototipo(e.medidas)
+      const arrastre = sinPrototipo(e.arrastre)
       const lugares = new Map<string, Punto>()
       for (const c of a.cambios.getByType('dimensions')) if (c.dimensions) medidas[c.id] = c.dimensions
       for (const c of a.cambios.getByType('position')) {
@@ -75,8 +78,19 @@ export function reducir(e: Editor, a: Accion): Editor {
 
 const igual = (s: string) => s.trim().toLocaleLowerCase('es')
 
+const RESERVADOS = ['entrada', 'anterior', 'tarea']
+
+/** Por qué un nodo no puede llamarse así, o nada si puede. */
+export function nombreMalo(nodos: Nodo[], id: string, nombre: string): string | undefined {
+  if (!nombre.trim()) return 'Escribe un nombre.'
+  if (/[{}\r\n]/.test(nombre) || RESERVADOS.includes(igual(nombre))) return 'Ese nombre no se puede usar.'
+  if (nodos.some((n) => n.id !== id && igual(n.nombre) === igual(nombre))) return 'Otro nodo ya se llama así.'
+}
+
 function renombrar(nodos: Nodo[], id: string, nombre: string): Nodo[] {
-  const antes = igual(nodos.find((n) => n.id === id)?.nombre ?? '')
+  const actual = nodos.find((n) => n.id === id)?.nombre ?? ''
+  // Si el nombre anterior era de varios nodos o reservado, no se sabe a quién apuntan las referencias: se dejan.
+  const antes = nombreMalo(nodos, id, actual) ? '' : igual(actual)
   const cambiar = (t: Valor) => (typeof t === 'string' && antes && nombre.trim() ? t.replace(REFERENCIA, (todo, ref: string) => (igual(ref) === antes ? `{{${nombre.trim()}}}` : todo)) : t)
   return nodos.map((n) => ({
     ...n,
@@ -97,14 +111,21 @@ export function borrar(f: Flujo, ids: string[]): Flujo {
   return nodos.length === f.nodos.length && conexiones.length === f.conexiones.length ? f : { ...f, nodos, conexiones }
 }
 
-export const configurar = (f: Flujo, id: string, cambio: (n: Nodo) => Partial<Nodo>): Flujo => ({ ...f, nodos: f.nodos.map((n) => (n.id === id ? { ...n, ...cambio(n) } : n)) })
+/** Al quitar un camino de un nodo Rutas se van sus conexiones. */
+export function configurar(f: Flujo, id: string, cambio: (n: Nodo) => Partial<Nodo>): Flujo {
+  const nodos = f.nodos.map((n) => (n.id === id ? { ...n, ...cambio(n) } : n))
+  const nodo = nodos.find((n) => n.id === id)
+  return { ...f, nodos, conexiones: nodo ? f.conexiones.filter((c) => c.desde !== id || salidasDe(nodo).some(([s]) => s === c.salida)) : f.conexiones }
+}
 
 export function nodoNuevo(f: Flujo, tipo: Tipo, { x, y }: Punto): Nodo {
-  const libre = (usados: string[], opcion: (i: number) => string) => { for (let i = 1; ; i++) if (!usados.includes(opcion(i))) return opcion(i) }
+  const libre = (usados: string[], opcion: (i: number) => string) => { for (let i = 1; ; i++) if (!usados.includes(igual(opcion(i)))) return opcion(i) }
+  // Muy lejos, sumar 30 no cambia el número y la búsqueda de sitio no terminaría.
+  y = Math.min(1e9, Math.max(-1e9, y))
   while (f.nodos.some((n) => Math.abs(n.x - x) < 210 && Math.abs(n.y - y) < 110)) y += 30
   return {
     id: libre(f.nodos.map((n) => n.id), (i) => `${tipo}_${i}`),
-    nombre: libre(f.nodos.map((n) => n.nombre), (i) => (i === 1 ? TIPOS[tipo].etiqueta : `${TIPOS[tipo].etiqueta} ${i}`)),
+    nombre: libre(f.nodos.map((n) => igual(n.nombre)), (i) => (i === 1 ? TIPOS[tipo].etiqueta : `${TIPOS[tipo].etiqueta} ${i}`)),
     tipo, x: Math.round(x), y: Math.round(y), config: configInicial(tipo), notas: '',
   }
 }
@@ -112,14 +133,14 @@ export function nodoNuevo(f: Flujo, tipo: Tipo, { x, y }: Punto): Nodo {
 export function puedeConectar(f: Flujo, c: Connection | Edge): boolean {
   const origen = f.nodos.find((n) => n.id === c.source)
   const destino = f.nodos.find((n) => n.id === c.target)
-  return !!origen && !!destino && origen !== destino && TIPOS[destino.tipo].entrada && TIPOS[origen.tipo].salidas.some(([s]) => s === c.sourceHandle)
+  return !!origen && !!destino && origen !== destino && TIPOS[destino.tipo].entrada && salidasDe(origen).some(([s]) => s === c.sourceHandle)
 }
 
-/** Cada salida admite una sola conexión: la nueva sustituye a la anterior. */
+/** Si la salida admite una sola conexión, la nueva sustituye a la anterior. */
 export function conectar(f: Flujo, c: Connection): Flujo {
   if (!puedeConectar(f, c)) return f
   const salida = c.sourceHandle as Salida
   const nueva: Conexion = { id: `${c.source}-${salida}-${c.target}`, desde: c.source, salida, hasta: c.target }
   if (f.conexiones.some((x) => x.id === nueva.id)) return f
-  return { ...f, conexiones: [...f.conexiones.filter((x) => x.desde !== c.source || x.salida !== salida), nueva] }
+  return { ...f, conexiones: [...f.conexiones.filter((x) => admiteVarias(salida) || x.desde !== c.source || x.salida !== salida), nueva] }
 }

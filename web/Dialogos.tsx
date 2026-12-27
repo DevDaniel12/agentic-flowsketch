@@ -5,18 +5,29 @@ import { separarOrigenes } from '../shared/origenes.ts'
 import { abrirFlujo, crearCodigo, listarFlujos, mensajeDe, type Codigo, type Guardado } from './api.ts'
 import { Icono } from './iconos.tsx'
 
+/** Si se cierra un diálogo mientras espera, lo que llegue después ya no debe cambiar el editor. */
+function useAbierto() {
+  const abierto = useRef(true)
+  useEffect(() => { abierto.current = true; return () => { abierto.current = false } }, [])
+  return abierto
+}
+
 function Dialogo({ titulo, cerrar, children }: { titulo: string; cerrar: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   const vivo = useRef(true)
+  const cabeza = useRef<HTMLHeadingElement>(null)
+  const leido = useRef(titulo)
   useLayoutEffect(() => {
     const d = ref.current!
     vivo.current = true
     d.showModal()
     return () => { vivo.current = false; d.close() }
   }, [])
+  // El mismo diálogo cambia de paso: el foco va al título nuevo para que se lea.
+  useEffect(() => { if (leido.current !== titulo) { leido.current = titulo; cabeza.current?.focus() } }, [titulo])
   return (
     <dialog ref={ref} aria-labelledby="titulo-dialogo" onClose={() => { if (vivo.current) cerrar() }}>
-      <header><h2 id="titulo-dialogo">{titulo}</h2><button type="button" className="cerrar" aria-label="Cerrar" onClick={cerrar}>×</button></header>
+      <header><h2 id="titulo-dialogo" ref={cabeza} tabIndex={-1}>{titulo}</h2><button type="button" className="cerrar" aria-label="Cerrar" onClick={cerrar}>×</button></header>
       {children}
     </dialog>
   )
@@ -25,12 +36,13 @@ function Dialogo({ titulo, cerrar, children }: { titulo: string; cerrar: () => v
 export function DialogoAbrir({ elegir, cerrar }: { elegir: (f: Flujo, enDisco: boolean) => void; cerrar: () => void }) {
   const [guardados, setGuardados] = useState<Guardado[]>()
   const [abriendo, setAbriendo] = useState(false)
+  const abierto = useAbierto()
   const [error, setError] = useState('')
   useEffect(() => { listarFlujos().then(setGuardados, (e) => setError(mensajeDe(e))) }, [])
   const abrir = async (archivo: string) => {
     setError('')
     setAbriendo(true)
-    try { elegir(await abrirFlujo(archivo), true) } catch (e) { setError(mensajeDe(e)); setAbriendo(false) }
+    try { const f = await abrirFlujo(archivo); if (abierto.current) elegir(f, true) } catch (e) { setError(mensajeDe(e)); setAbriendo(false) }
   }
   return (
     <Dialogo titulo="¿Con qué flujo quieres trabajar?" cerrar={cerrar}>
@@ -43,18 +55,19 @@ export function DialogoAbrir({ elegir, cerrar }: { elegir: (f: Flujo, enDisco: b
         })}
       </div>
       <h3>Tus flujos guardados</h3>
-      {guardados?.length ? <ul className="guardados">{guardados.map((g) => <li key={g.archivo}><button type="button" disabled={abriendo} onClick={() => void abrir(g.archivo)}>{g.nombre}</button></li>)}</ul>
+      {guardados?.length ? <ul className="guardados">{guardados.map((g) => <li key={g.archivo}><button type="button" disabled={abriendo} onClick={() => void abrir(g.archivo)}>{g.nombre.trim() || g.archivo}</button></li>)}</ul>
         : <p className="tenue">{guardados ? 'Todavía no has guardado ninguno.' : error ? 'No se pudo cargar la lista.' : 'Cargando…'}</p>}
     </Dialogo>
   )
 }
 
-export function DialogoDescartar({ nombre, guardar, seguir, cerrar }: { nombre: string; guardar: () => Promise<void>; seguir: () => void; cerrar: () => void }) {
+export function DialogoDescartar({ nombre, guardar, avisar, seguir, cerrar }: { nombre: string; guardar: () => Promise<void>; avisar: (e: unknown) => void; seguir: () => void; cerrar: () => void }) {
   const [error, setError] = useState('')
   const [guardando, setGuardando] = useState(false)
+  const abierto = useAbierto()
   const guardarYSeguir = async () => {
     setGuardando(true)
-    try { await guardar(); seguir() } catch (e) { setError(mensajeDe(e)); setGuardando(false) }
+    try { await guardar(); if (abierto.current) seguir() } catch (e) { if (!abierto.current) return avisar(e); setError(mensajeDe(e)); setGuardando(false) }
   }
   return (
     <Dialogo titulo="Tienes cambios sin guardar" cerrar={cerrar}>
@@ -117,7 +130,7 @@ export function DialogoCodigo({ flujo, cerrar }: { flujo: Flujo; cerrar: () => v
   if ('error' in resultado) return (
     <Dialogo titulo="No se pudo crear el código" cerrar={cerrar}>
       <p className="aviso-error" role="alert">{resultado.error}</p>
-      <div className="acciones"><button type="button" onClick={() => setIntento(intento + 1)}>Reintentar</button><button type="button" className="principal" onClick={cerrar}>Volver al flujo</button></div>
+      <div className="acciones"><button type="button" onClick={() => { setConfirmar(false); setIntento(intento + 1) }}>Reintentar</button><button type="button" className="principal" onClick={cerrar}>Volver al flujo</button></div>
     </Dialogo>
   )
   if ('cambiados' in resultado) return (

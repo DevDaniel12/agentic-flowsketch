@@ -26,7 +26,7 @@ export async function escribirEntero(destino: string, texto: string): Promise<vo
 async function escribir(base: string, archivos: Record<string, string>): Promise<void> {
   for (const [ruta, texto] of Object.entries(archivos)) {
     await mkdir(path.dirname(path.join(base, ruta)), { recursive: true })
-    await writeFile(path.join(base, ruta), texto)
+    await escribirEntero(path.join(base, ruta), texto)
   }
 }
 
@@ -44,7 +44,7 @@ export async function comprobar(archivos: Record<string, string>): Promise<strin
       })
     })
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch((error: unknown) => console.error('No se pudo borrar una carpeta temporal:', error))
   }
 }
 
@@ -66,20 +66,22 @@ async function sinEnlaces(carpeta: string, ruta: string): Promise<void> {
 
 // Solo rutas como las que crea FlowSketch: sin «..», sin unidad, sin barras invertidas y sin puntos o espacios finales.
 const RUTA = /^\.?[\w-]+(\.[\w-]+)*(\/\.?[\w-]+(\.[\w-]+)*)*$/
+// Lo que es de la persona, o de otros programas, nunca lo escribe FlowSketch: un registro que lo incluya es falso.
+const AJENA = /(^|\/)(\.env(?!\.example$)[^/]*|\.credenciales|\.git|\.respaldo|node_modules)(\/|$)/i
 
 /** Lee el registro de lo que FlowSketch escribió. Puede venir de otra persona: no se confía en sus rutas. */
 async function leerRegistro(carpeta: string, f: Flujo): Promise<Registro> {
   if (!existsSync(carpeta)) return { flujo: f.id, archivos: {} }
   const texto = await readFile(path.join(carpeta, REGISTRO), 'utf8').catch(noExiste)
   if (texto === null) {
-    const vacia = (await readdir(carpeta).catch(() => ['no es una carpeta'])).length === 0
+    const vacia = (await readdir(carpeta).catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOTDIR') return ['no es una carpeta']; throw e })).length === 0
     if (vacia) return { flujo: f.id, archivos: {} }
     throw new Aviso(`La carpeta ${carpeta} ya existe y no la creó FlowSketch. Cambia el nombre del flujo.`)
   }
   let r: Partial<Registro> | null = null
   try { r = JSON.parse(texto) } catch { /* se avisa abajo */ }
   if (typeof r?.flujo !== 'string' || !r.archivos || typeof r.archivos !== 'object' ||
-    !Object.entries(r.archivos).every(([ruta, h]) => RUTA.test(ruta) && typeof h === 'string')) {
+    !Object.entries(r.archivos).every(([ruta, h]) => RUTA.test(ruta) && !AJENA.test(ruta) && typeof h === 'string')) {
     throw new Aviso(`El archivo ${path.join(carpeta, REGISTRO)} está dañado. Cambia el nombre del flujo o aparta esa carpeta.`)
   }
   if (r.flujo !== f.id) throw new Aviso('Otro flujo ya usa ese nombre. Cambia el nombre de este.')
@@ -125,8 +127,10 @@ export async function guardarProyecto(f: Flujo, archivos: Record<string, string>
       await escribir(carpeta, { [ruta]: texto })
       registro.archivos[ruta] = huella(texto)
     }
-  } finally {
-    await anotar()
+  } catch (error) {
+    await anotar().catch((otro: unknown) => console.error('Tampoco se pudo guardar el registro del proyecto:', otro))
+    throw error
   }
+  await anotar()
   return { carpeta }
 }

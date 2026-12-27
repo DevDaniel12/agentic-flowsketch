@@ -1,19 +1,19 @@
 import { Background, Controls, Handle, MarkerType, Position, ReactFlow, useReactFlow, type AriaLabelConfig, type Edge, type NodeProps } from '@xyflow/react'
 import { memo, useMemo, type Dispatch, type DragEvent } from 'react'
-import { camposVisibles, NOMBRES_TIPO, TIPOS, type Nodo, type Tipo } from '../shared/flujo.ts'
+import { camposVisibles, NOMBRES_TIPO, salidasDe, TIPOS, type Nodo, type Tipo } from '../shared/flujo.ts'
 import { conectar, nodoNuevo, puedeConectar, type Accion, type Editor, type NodoVista } from './estado.ts'
 import { Icono } from './iconos.tsx'
 
 /** Una línea que resume el nodo: sus opciones y datos cortos o, si no tiene, su texto. */
 function detalle(n: Nodo): string {
   const campos = camposVisibles(n)
-  const cortos = campos.filter((c) => c.tipo === 'opcion' || c.tipo === 'texto')
+  const cortos = campos.filter((c) => c.tipo === 'opcion' || c.tipo === 'texto' || c.tipo === 'lista')
     .map((c) => c.opciones?.find(([v]) => v === n.config[c.clave])?.[1] ?? String(n.config[c.clave] ?? '')).filter((t) => t.trim())
   return cortos.length ? cortos.slice(0, 2).join(' · ') : String(n.config[campos.find((c) => c.tipo === 'parrafo')?.clave ?? ''] ?? '')
 }
 
 const NodoLienzo = memo(function NodoLienzo({ data: n }: NodeProps<NodoVista>) {
-  const { entrada, salidas, etiqueta } = TIPOS[n.tipo]
+  const { entrada, etiqueta } = TIPOS[n.tipo]
   return (
     <div className="nodo">
       {entrada && <Handle type="target" position={Position.Left} />}
@@ -25,7 +25,7 @@ const NodoLienzo = memo(function NodoLienzo({ data: n }: NodeProps<NodoVista>) {
         </div>
       </div>
       <p>{detalle(n)}</p>
-      {salidas.map(([salida, texto]) => texto
+      {salidasDe(n).map(([salida, texto]) => texto
         ? <div key={salida} className={`salida salida-${salida}`}>{texto}<Handle id={salida} type="source" position={Position.Right} /></div>
         : <Handle key={salida} id={salida} type="source" position={Position.Right} />)}
     </div>
@@ -46,9 +46,10 @@ const TEXTOS: Partial<AriaLabelConfig> = {
   'handle.ariaLabel': 'Punto de conexión',
 }
 const VISTA = { maxZoom: 1, padding: '24px' } as const
+const BORRAR = ['Delete', 'Backspace']
 const ARRASTRE = 'application/x-flowsketch'
 
-export function Lienzo({ editor, enviar }: { editor: Editor; enviar: Dispatch<Accion> }) {
+export function Lienzo({ editor, enviar, bloqueado }: { editor: Editor; enviar: Dispatch<Accion>; bloqueado: boolean }) {
   const { flujo, seleccion, medidas, arrastre } = editor
   const { screenToFlowPosition } = useReactFlow()
   const nodos = useMemo(() => flujo.nodos.map((n): NodoVista => ({
@@ -59,7 +60,7 @@ export function Lienzo({ editor, enviar }: { editor: Editor; enviar: Dispatch<Ac
     const nombre = (id: string) => flujo.nodos.find((n) => n.id === id)?.nombre
     return flujo.conexiones.map((c): Edge => {
       const selected = seleccion.includes(c.id)
-      const color = `var(--${selected ? 'acento' : c.salida === 'salida' ? 'linea' : c.salida})`
+      const color = `var(--${selected ? 'acento' : c.salida === 'si' || c.salida === 'no' ? c.salida : 'linea'})`
       return {
         id: c.id, source: c.desde, sourceHandle: c.salida, target: c.hasta, selected, className: `salida-${c.salida}`,
         markerEnd: { type: MarkerType.ArrowClosed, color, width: 26, height: 26, markerUnits: 'userSpaceOnUse' }, ariaLabel: `De ${nombre(c.desde)} a ${nombre(c.hasta)}`,
@@ -84,7 +85,7 @@ export function Lienzo({ editor, enviar }: { editor: Editor; enviar: Dispatch<Ac
         onEdgesChange={(cambios) => enviar({ tipo: 'conexiones', cambios })}
         onConnect={(c) => enviar({ tipo: 'cambiar', cambio: (f) => conectar(f, c) })}
         isValidConnection={(c) => puedeConectar(flujo, c)} connectionRadius={40}
-        deleteKeyCode={['Delete', 'Backspace']} fitView fitViewOptions={VISTA} minZoom={0.2} maxZoom={1.6}
+        deleteKeyCode={bloqueado ? null : BORRAR} fitView fitViewOptions={VISTA} minZoom={0.2} maxZoom={1.6}
         onDragOver={(ev) => { if (ev.dataTransfer.types.includes(ARRASTRE)) ev.preventDefault() }} onDrop={soltar}
       >
         <Background gap={22} size={1.5} />

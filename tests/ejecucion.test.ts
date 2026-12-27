@@ -10,13 +10,15 @@ import { pathToFileURL } from 'node:url'
 import { crearProyecto, RAIZ } from '../server/codigo.ts'
 import { EJEMPLOS } from '../shared/ejemplos.ts'
 import type { Flujo } from '../shared/flujo.ts'
+import { textoDeHtml } from '../template/src/lib/html.ts'
 
 type Bloque = { type: 'text'; text: string } | { type: 'tool_use'; id: string; name: string; input: unknown }
-type Nota = { url?: string; metodo?: string; cuerpo?: string; modelo?: { messages: unknown[]; system?: unknown } }
+type Nota = { url?: string; metodo?: string; cuerpo?: string; modelo?: { messages: unknown[]; system?: unknown; tools?: { name: string }[] } }
 
 const SESION = { access_token: 'llave-secreta', refresh_token: 'renovacion-secreta', expiry_date: Date.now() + 3_600_000 }
 const entorno = (registro: string, extra: Record<string, string> = {}) => ({
-  ...process.env, REGISTRO: registro, ANTHROPIC_API_KEY: 'x', GOOGLE_CLIENT_ID: 'cliente', GOOGLE_CLIENT_SECRET: 'clave-secreta', LANGSMITH_TRACING: 'false', ...extra,
+  // Las variables de LangSmith de quien ejecuta las pruebas no deben enviar nada fuera.
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^LANG(SMITH|CHAIN)_/.test(k))), REGISTRO: registro, ANTHROPIC_API_KEY: 'x', GOOGLE_CLIENT_ID: 'cliente', GOOGLE_CLIENT_SECRET: 'clave-secreta', LANGSMITH_TRACING: 'false', ...extra,
 })
 const SIMULADOR = ['--import', pathToFileURL(path.join(RAIZ, 'tests/simulador.mjs')).href]
 
@@ -39,10 +41,12 @@ const leerNotas = async (registro: string) => (await readFile(registro, 'utf8'))
 const ejecutar = (f: Flujo, guion: Bloque[][], respuestas: string[], extra: Record<string, string | Buffer> = {}, red: Record<string, unknown> = {}) =>
   conProyecto(f, { '.credenciales/google.json': JSON.stringify(SESION), ...extra }, async (dir, registro) => {
     const p = spawn(process.execPath, [...SIMULADOR, 'src/index.ts', 'hola'], { cwd: dir, env: entorno(registro, { GUION: JSON.stringify(guion), RESPUESTAS: JSON.stringify(red) }) })
+    p.stdout.setEncoding('utf8')
+    p.stderr.setEncoding('utf8')
     let salida = ''
     let vistas = 0
-    const leer = (d: Buffer) => {
-      salida += d.toString()
+    const leer = (d: string) => {
+      salida += d
       while ((salida.match(/¿Aprobar\?/g)?.length ?? 0) > vistas) {
         const r = respuestas[vistas++]
         if (r === undefined) p.stdin.end()
@@ -51,7 +55,11 @@ const ejecutar = (f: Flujo, guion: Bloque[][], respuestas: string[], extra: Reco
     }
     p.stdout.on('data', leer)
     p.stderr.on('data', leer)
+    let colgado = false
+    const plazo = setTimeout(() => { colgado = true; p.kill() }, 90_000)
     const codigo = await new Promise((ok) => p.on('close', ok))
+    clearTimeout(plazo)
+    assert.ok(!colgado, `El programa no terminó:\n${salida}`)
     const notas = await leerNotas(registro)
     const modelo = notas.filter((n) => n.modelo)
     assert.doesNotMatch(salida + JSON.stringify(modelo), /-secreta/, 'la sesión no sale en la terminal ni llega al modelo')
@@ -135,12 +143,12 @@ test('proyectos creados en marcha', { concurrency: 4 }, async (t) => {
     t.test('con «sí», cada acción se hace una sola vez y la aprobación muestra el elemento real', async () => {
       const r = await ejecutar(conAmbos(), CINCO, ['si', 'sí', 'SI', ' si ', 'si'], {}, REAL)
       assert.equal(r.codigo, 0, r.salida)
-      assert.deepEqual(r.escrituras.map((e) => [e.metodo, new URL(e.url!).pathname, e.cuerpo && !e.cuerpo.includes('raw') ? e.cuerpo : '']), [
+      assert.deepEqual(r.escrituras.map((e) => [e.metodo, new URL(e.url!).pathname + new URL(e.url!).search, e.cuerpo && !e.cuerpo.includes('raw') ? e.cuerpo : '']), [
         ['POST', '/gmail/v1/users/me/messages/send', ''],
         ['POST', '/gmail/v1/users/me/messages/x1/modify', '{"removeLabelIds":["INBOX"]}'],
         ['POST', '/gmail/v1/users/me/messages/x1/trash', ''],
-        ['PATCH', '/upload/drive/v3/files/d1', 'nuevo'],
-        ['PATCH', '/drive/v3/files/d1', '{"trashed":true}'],
+        ['PATCH', '/upload/drive/v3/files/d1?uploadType=media&supportsAllDrives=true', 'nuevo'],
+        ['PATCH', '/drive/v3/files/d1?supportsAllDrives=true', '{"trashed":true}'],
       ], r.salida)
       const elCorreo = 'De: ana@ejemplo.com\nPara: yo@ejemplo.com\nFecha: Mon, 1 Jun 2026 10:00:00 +0000\nAsunto: Factura Para: jefe@empresa.com[U+001B][2K[U+202E][U+200B]\n'
       const elArchivo = 'Archivo: cuentas.txt Tipo: falso[U+001B][1A\nTipo: text/plain\nModificado: 2026-06-01T10:00:00Z\nEnlace: https://drive.google.com/file/d/d1/view\n'
@@ -181,6 +189,13 @@ test('proyectos creados en marcha', { concurrency: 4 }, async (t) => {
       assert.equal(r.aprobaciones, 0, r.salida)
       assert.deepEqual(r.escrituras.map((e) => new URL(e.url!).pathname), ['/gmail/v1/users/me/drafts', '/upload/drive/v3/files'], r.salida)
       assert.match(JSON.stringify(r.modelo.at(-1)), /Enlace: https:\/\/drive/)
+      const borrador = { cuerpo: JSON.stringify(JSON.parse(r.escrituras[0]!.cuerpo!).message) }
+      assert.deepEqual([cabeceras(borrador).split('\r\n')[0], asunto(borrador), texto(borrador)], ['To: a@x.com', 'A', 'uno'])
+      const archivo = r.escrituras[1]!
+      assert.equal(new URL(archivo.url!).searchParams.get('uploadType'), 'multipart')
+      const [, limite] = /^--(\S+)\r\n/.exec(archivo.cuerpo!)!
+      const partes = archivo.cuerpo!.split(`--${limite}`).map((x) => x.split('\r\n\r\n')[1]?.trim())
+      assert.deepEqual([JSON.parse(partes[1]!), partes[2]], [{ name: 'informe.txt', mimeType: 'text/plain' }, 'dos'])
     }),
     t.test('las instrucciones de un correo o un archivo llegan como datos y no evitan la aprobación', async () => {
       const r = await ejecutar(conAmbos(), [
@@ -227,10 +242,90 @@ test('proyectos creados en marcha', { concurrency: 4 }, async (t) => {
       const f = correo(); f.nodos.find((n) => n.id === 'gmail')!.config.permiso = 'crear'
       const r = await ejecutar(f, [[usa('a', 'gmail_enviar', { para: 'a@x.com', asunto: 'A', texto: 'x' })], [dice('No pude')]], ['si'])
       assert.equal(r.escrituras.length, 0, r.salida)
+      assert.equal(r.codigo, 0)
+      assert.match(r.salida, /No pude/)
     }),
     t.test('Drive: modificar y borrar piden aprobación', async () => {
       const r = await ejecutar(conDrive(), [[usa('a', 'drive_modificar', { id: 'd1', contenido: 'nuevo' })], [usa('b', 'drive_borrar', { id: 'd1' })], [dice('Listo')]], ['no', 'si'])
       assert.deepEqual(r.escrituras.map((e) => [e.metodo, e.cuerpo]), [['PATCH', '{"trashed":true}']], r.salida)
+    }),
+    ...(['gmail', 'drive'] as const).flatMap((servicio) => (['leer', 'crear', 'todo'] as const).map((permiso) =>
+      t.test(`${servicio} con permiso «${permiso}» da solo sus herramientas`, async () => {
+        const f = correo()
+        Object.assign(f.nodos.find((n) => n.id === 'gmail')!.config, { servicio, permiso })
+        const r = await ejecutar(f, [[dice('Listo')]], [])
+        const todas = { gmail: ['buscar', 'leer', 'crear_borrador', 'enviar', 'modificar', 'borrar'], drive: ['buscar', 'leer', 'crear', 'modificar', 'borrar'] }[servicio]
+        assert.deepEqual(r.modelo[0]!.modelo!.tools!.map((x) => x.name), todas.slice(0, { leer: 2, crear: 3, todo: 6 }[permiso]).map((x) => `${servicio}_${x}`), r.salida)
+      }))),
+    t.test('crear y enviar a la vez: aprobar no repite el borrador', async () => {
+      const r = await ejecutar(correo(), [[usa('b', 'gmail_crear_borrador', { para: 'b@x.com', asunto: 'B', texto: 'b' }), usa('a', 'gmail_enviar', { para: 'a@x.com', asunto: 'A', texto: 'a' })], [dice('Listo')]], ['si'])
+      assert.deepEqual(r.escrituras.map((e) => new URL(e.url!).pathname.split('/').at(-1)), ['drafts', 'send'], r.salida)
+    }),
+    ...([['drive_modificar', { id: 'd1', contenido: 'nuevo' }], ['drive_borrar', { id: 'd1' }]] as const).map(([accion, datos]) =>
+      t.test(`${accion}: si el archivo cambia mientras la persona decide, no se hace`, async () => {
+        const cambiado = { ...ARCHIVO, name: 'CONTRATO.txt', modifiedTime: '2026-06-01T11:00:00Z' }
+        const r = await ejecutar(conDrive(), [[usa('a', accion, datos)], [dice('Listo')]], ['si'], {}, { 'www.googleapis.com': { secuencia: [ARCHIVO, cambiado] } })
+        assert.equal(r.aprobaciones, 1, r.salida)
+        assert.deepEqual(r.escrituras, [], r.salida)
+        assert.match(r.salida, /cambió mientras decidías/)
+        assert.match(JSON.stringify(r.modelo[1]), /No se hizo: el elemento cambió/)
+        assert.equal(r.codigo, 0)
+      })),
+    t.test('Drive: un archivo que no es de texto no se puede reemplazar', async () => {
+      const r = await ejecutar(conDrive(), [[usa('a', 'drive_modificar', { id: 'd1', contenido: 'nuevo' })], [dice('Listo')]], ['si'], {}, { 'www.googleapis.com': { ...ARCHIVO, mimeType: 'application/pdf' } })
+      assert.deepEqual([r.aprobaciones, r.escrituras], [0, []], r.salida)
+      assert.match(JSON.stringify(r.modelo[1]), /Solo puedo modificar archivos de texto/)
+    }),
+    t.test('Drive: un cambio sin confirmar se advierte en la aprobación siguiente', async () => {
+      const r = await ejecutar(conDrive(), [[usa('a', 'drive_modificar', { id: 'd1', contenido: 'nuevo' })], [usa('b', 'drive_borrar', { id: 'd1' })], [dice('Listo')]], ['si', 'no'], {}, { 'upload/drive': { fallo: 500 }, ...REAL })
+      assert.match(r.salida.split('¿Aprobar?')[1]!, /ATENCIÓN: no se sabe si esto ya se hizo: reemplazar el contenido/)
+      assert.equal(r.escrituras.length, 1, r.salida)
+    }),
+    t.test('Ctrl+C con un envío en curso avisa de que pudo salir', async () => {
+      const r = await ejecutar(correo(), [[usa('a', 'gmail_enviar', { para: 'a@x.com', asunto: 'A', texto: 'uno' })]], ['si'], {}, { 'messages/send': { fallo: 'ctrl-c' } })
+      assert.equal(r.codigo, 130, r.salida)
+      assert.match(r.salida, /No se sabe si se hizo: enviar el correo «A» a a@x\.com/)
+    }),
+    t.test('Drive: un archivo enorme se rechaza sin leerlo entero', async () => {
+      const r = await ejecutar(conDrive(), [[usa('a', 'drive_leer', { id: 'd1' })], [dice('Listo')]], [], {}, { 'alt=media': { fallo: 'enorme' }, 'www.googleapis.com': ARCHIVO })
+      assert.match(r.salida, /Ocupa más de 25 MB/)
+      assert.doesNotMatch(r.salida, /SE LEYÓ ENTERO/)
+      assert.equal(r.codigo, 0)
+    }),
+    ...([['exportSizeLimitExceeded', /demasiado grande para leerlo/], ['storageQuotaExceeded', /No queda espacio/]] as const).map(([reason, aviso]) =>
+      t.test(`Google responde ${reason}: se explica bien`, async () => {
+        const r = await ejecutar(conDrive(), [[usa('a', 'drive_crear', { nombre: 'a', contenido: 'b' })], [dice('Listo')]], [], {}, { 'upload/drive': { fallo: 403, cuerpo: { error: { errors: [{ reason }] } } } })
+        assert.match(r.salida, aviso)
+      })),
+    t.test('Gmail: un correo que falla o que ocupa mucho no oculta los demás', async () => {
+      const con = (id: string, para: string) => ({ ...CORREO, id, payload: { headers: [{ name: 'To', value: para }, { name: 'Subject', value: `ASUNTO-${id}` }] } })
+      const r = await ejecutar(correo(), [[usa('a', 'gmail_buscar', { consulta: 'x' })], [dice('Listo')]], [], {}, {
+        'messages?': { messages: [{ id: 'm1' }, { id: 'm2' }, { id: 'm3' }] }, 'messages/m1': con('m1', 'alguien@x.com, '.repeat(3000)), 'messages/m2': { fallo: 404 }, 'messages/m3': con('m3', 'yo@x.com'),
+      })
+      const visto = JSON.stringify(r.modelo[1])
+      assert.match(visto, /No se pudieron leer 1 de 3 correos[^]*ASUNTO-m1[^]*ASUNTO-m3/, r.salida)
+    }),
+    t.test('Gmail: se lee el HTML si el texto viene en blanco, y se dice si no hay nada', async () => {
+      const parte = (mimeType: string, t: string) => ({ mimeType, body: { data: Buffer.from(t).toString('base64url') } })
+      const con = (...parts: unknown[]) => ({ ...CORREO, payload: { ...CORREO.payload, mimeType: 'multipart/alternative', body: {}, parts } })
+      const r = await ejecutar(correo(), [[usa('a', 'gmail_leer', { id: 'm1' }), usa('b', 'gmail_leer', { id: 'm2' })], [dice('Listo')]], [], {}, {
+        'messages/m1': con(parte('text/plain', ' \r\n'), parte('text/html', '<style>p{}</style><p>Factura vence <b>hoy</b></p>')), 'messages/m2': con({ mimeType: 'image/png', body: { attachmentId: 'x' } }),
+      })
+      const visto = JSON.stringify(r.modelo[1])
+      assert.match(visto, /Factura vence hoy/, r.salida)
+      assert.match(visto, /Este correo no tiene texto que se pueda leer/)
+    }),
+    t.test('una sesión dañada se explica sin enseñar su contenido', async () => {
+      const r = await ejecutar(correo(), [[usa('a', 'gmail_borrar', { id: 'x1' })], [dice('Fin')]], ['si'], { '.credenciales/google.json': 'llave-secreta' })
+      assert.match(r.salida, /No pude leer la sesión de Google guardada/)
+    }),
+    t.test('Drive: lee un PDF, y uno dañado no detiene el flujo', async () => {
+      const guion = [[usa('a', 'drive_leer', { id: 'd1' })], [dice('Listo')]]
+      const red = (contenido: string) => ({ 'alt=media': contenido, 'www.googleapis.com': { ...ARCHIVO, mimeType: 'application/pdf' } })
+      const [bueno, malo] = await Promise.all([pdf('hola desde Drive').toString(), 'esto no es un PDF'].map((c) => ejecutar(conDrive(), guion, [], {}, red(c))))
+      assert.match(JSON.stringify(bueno!.modelo[1]), /hola desde Drive/, bueno!.salida)
+      assert.match(JSON.stringify(malo!.modelo[1]), /No pude leer este PDF/, malo!.salida)
+      assert.deepEqual([bueno!.codigo, malo!.codigo], [0, 0])
     }),
     t.test('documentos: busca en Markdown y PDF, responde y espera aprobación', async () => {
       const r = await ejecutar(correo(0), [[dice('El gato duerme.')]], ['si'], { 'documentos/a.md': 'Los saludos: hola a todos.', 'documentos/b.pdf': pdf('hola desde un PDF') })
@@ -316,7 +411,9 @@ test('conectar la cuenta de Google', { concurrency: 4 }, async (t) => {
       await conectar(async ({ url, volver, pedir }) => {
         const { port } = new URL(volver)
         const otras = Object.values(networkInterfaces()).flat().filter((i) => i && !i.internal && i.family === 'IPv4').map((i) => i!.address)
-        for (const h of [...otras, '[::1]']) await assert.rejects(fetch(`http://${h}:${port}/`, { signal: AbortSignal.timeout(3000) }), h)
+        for (const h of [...otras, '[::1]']) {
+          await assert.rejects(fetch(`http://${h}:${port}/`, { signal: AbortSignal.timeout(10_000) }), (e: Error) => /^(ECONNREFUSED|EADDRNOTAVAIL|ENETUNREACH|EAFNOSUPPORT)$/.test((e.cause as { code?: string })?.code ?? ''), h)
+        }
         await pedir(vuelta(url, { error: 'access_denied' }))
       }, TOKENS)
     }),
@@ -345,6 +442,18 @@ test('conectar la cuenta de Google', { concurrency: 4 }, async (t) => {
       assert.doesNotMatch(r.salida, /\n\s+at /)
     }),
   ])
+})
+
+test('el texto de una página se extrae sin etiquetas y sin congelarse', () => {
+  assert.equal(textoDeHtml('<!DOCTYPE html><html><head><title>T</title><style>p{}</style></head><body><!-- <p>no</p> --><h1>Uno &amp; dos</h1><p title="a > b">Tel&eacute;fono <b>12</b>&#51;\n y <a href=x>m&#xe1;s</a></p><ul><li>a<li>b</ul>3 < 4<svg/><table><tr><td>x<td>y</table><script>if (a<b) "</p>"</SCRIPT >fin'),
+    'T\n\nUno & dos\n\nTeléfono 123 y más\n\na\nb\n\n3 < 4\n\nx y\n\nfin')
+  assert.equal(textoDeHtml(`<p don't>hola</p>`), 'hola')
+  for (const malo of ['<', '<a ', '<a "', `<a '>`, '<!--', '<script>', '<script', '</', '&', '&#', ' ', '\n ', '<p>', '&#99999999;', '&nbsp;']) {
+    const inicio = performance.now()
+    textoDeHtml(malo.repeat(1_000_000 / malo.length))
+    const tardo = performance.now() - inicio
+    assert.ok(tardo < 3000, `${malo}: ${tardo} ms`)
+  }
 })
 
 function pdf(texto: string): Buffer {

@@ -141,8 +141,8 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   const proveedores = new Set(f.nodos.filter(usaModelo).map((n) => n.config.proveedor as Proveedor))
   const documentos = f.nodos.filter((n) => n.tipo === 'documentos')
 
-  const libs = ['aprobacion', 'estado', ...(proveedores.size ? ['modelo'] : []), ...(documentos.length ? ['documentos'] : []), ...(servicios.size ? ['herramienta'] : []),
-    ...(usaGoogle ? ['google'] : []), ...(servicios.has('gmail') ? ['gmail'] : []), ...(servicios.has('drive') ? ['drive'] : []), ...(servicios.has('web') ? ['navegador'] : [])]
+  const libs = ['aprobacion', 'estado', ...(proveedores.size ? ['modelo'] : []), ...(documentos.length ? ['documentos'] : []), ...(documentos.length || servicios.has('drive') ? ['pdf'] : []), ...(servicios.size ? ['herramienta'] : []),
+    ...(usaGoogle ? ['google'] : []), ...(servicios.has('gmail') ? ['gmail', 'html'] : []), ...(servicios.has('drive') ? ['drive'] : []), ...(servicios.has('web') ? ['navegador'] : [])]
   const base = (r: string) => readFileSync(path.join(RAIZ, 'template', r), 'utf8').replaceAll('\r\n', '\n')
 
   const deps = ['@langchain/core', '@langchain/langgraph', ...[...proveedores].map((p) => PROVEEDORES[p].paquete), ...(servicios.size ? ['langchain', 'zod'] : []),
@@ -167,8 +167,8 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   const apis = [servicios.has('gmail') && 'Gmail API', servicios.has('drive') && 'Google Drive API'].filter(Boolean).join(' y ')
   const pasos = [
     'Instala lo necesario: `npm install`', 'Copia `.env.example` como `.env` y completa las claves.',
-    ...(documentos.length ? [`Pon tus PDF, Markdown o textos en ${[...new Set(documentos.flatMap((n) => separarOrigenes(String(n.config.origen))).map((o) => `\`${o}\``))].join(' y ')}.`] : []),
-    ...(usaGoogle ? [`En Google Cloud, crea un proyecto, activa ${apis}, configura la pantalla de consentimiento y crea un cliente OAuth de tipo «App de escritorio». Pon sus datos en \`.env\`.`, 'Conecta tu cuenta: `npm run google`'] : []),
+    ...(documentos.length ? [`Pon tus PDF, Markdown o textos en ${[...new Set(documentos.flatMap((n) => separarOrigenes(String(n.config.origen))).map((o) => `\`${o}/\``))].join(' y ')}.`] : []),
+    ...(usaGoogle ? [`En Google Cloud, crea un proyecto, activa ${apis}, configura la pantalla de consentimiento y crea un cliente OAuth de tipo «App de escritorio». Pon sus datos en \`.env\`. [Guía paso a paso](https://github.com/DevDaniel12/agentic-flowsketch/blob/main/docs/google.md)`, 'Conecta tu cuenta: `npm run google`'] : []),
     ...(servicios.has('web') ? ['Ten Google Chrome instalado.'] : []),
     'Ejecuta el flujo: `npm start`',
   ]
@@ -177,7 +177,7 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   return {
     'package.json': `${JSON.stringify(paquete, null, 2)}\n`,
     'tsconfig.json': base('tsconfig.json'),
-    '.gitignore': 'node_modules/\n.env\n.credenciales/\n.indice/\n.respaldo/\n',
+    '.gitignore': 'node_modules/\n.env\n.env.*\n!.env.example\n.credenciales/\n.indice/\n.respaldo/\n',
     '.env.example': `${env}\n`,
     'README.md': `# ${comentario(f.nombre)}\n\nProyecto LangGraph creado con FlowSketch. Necesita Node.js 22.18 o posterior.\n\n${pasos.map((p, i) => `${i + 1}. ${p}`).join('\n')}\n\nEl flujo está en \`src/grafo.ts\`.${servicios.size ? ' Enviar, modificar, borrar, pulsar y escribir siempre te piden aprobación.' : ''}\n`,
     'src/index.ts': base('src/index.ts'),

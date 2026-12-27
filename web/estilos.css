@@ -69,6 +69,10 @@ textarea { resize: vertical; min-height: 60px; }
 .tipo-documentos { --color: #0369a1; }
 .tipo-herramienta { --color: #be185d; }
 .tipo-condicion { --color: #c2410c; }
+.tipo-rutas { --color: #a16207; }
+.tipo-evaluador { --color: #4d7c0f; }
+.tipo-orquestador { --color: #a21caf; }
+.tipo-unir { --color: #155e75; }
 .tipo-aprobacion { --color: #7e22ce; }
 .tipo-fin { --color: #475569; }
 
@@ -123,6 +127,7 @@ dialog::backdrop { background: rgb(10 14 22 / .5); }
 dialog > * + * { margin-top: 12px; }
 dialog > header { display: flex; align-items: center; justify-content: space-between; }
 dialog h2 { font-size: 18px; }
+dialog h2:focus { outline: 0; }
 dialog h3 { margin-top: 18px; }
 .tenue { color: var(--tenue); }
 .tarjetas { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
