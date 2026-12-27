@@ -1,0 +1,169 @@
+// Convierte un flujo revisado en los archivos de un proyecto LangGraph.
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { Aviso, revisarFlujo, traducirReferencias, nombreArchivo, type Flujo, type Nodo } from '../shared/flujo.ts'
+
+export const RAIZ = path.resolve(import.meta.dirname, '..')
+const VERSIONES = JSON.parse(readFileSync(path.join(RAIZ, 'package.json'), 'utf8')).dependencies as Record<string, string>
+const PLAYWRIGHT_MCP = '0.0.88'
+
+const PROVEEDORES = {
+  anthropic: { clase: 'ChatAnthropic', paquete: '@langchain/anthropic', clave: 'ANTHROPIC_API_KEY' },
+  openai: { clase: 'ChatOpenAI', paquete: '@langchain/openai', clave: 'OPENAI_API_KEY' },
+  google: { clase: 'ChatGoogleGenerativeAI', paquete: '@langchain/google-genai', clave: 'GOOGLE_API_KEY' },
+} as const
+type Proveedor = keyof typeof PROVEEDORES
+
+const usaModelo = (n: Nodo) => n.tipo === 'modelo' || n.tipo === 'herramienta' || (n.tipo === 'condicion' && n.config.regla === 'ia')
+/** El nombre de un nodo en el código: su función, su sitio en el grafo y su resultado. El prefijo evita choques con nombres de LangGraph o de JavaScript. */
+export const nombreFuncion = (id: string) => `paso_${id}`
+const comentario = (t: string) => t.replace(/[\r\n\u2028\u2029]+/g, ' ')
+
+function modelo(n: Nodo): string {
+  const { clase } = PROVEEDORES[n.config.proveedor as Proveedor]
+  return `new ${clase}({ model: ${JSON.stringify(n.config.modelo)}${n.config.proveedor === 'anthropic' ? ', maxTokens: 16000' : ''} })`
+}
+
+/** El código de un nodo. Cada nodo es una función que recibe el estado y devuelve lo que cambia. */
+export function funcionDe(n: Nodo, f: Flujo): string {
+  const nodos = f.nodos.map((x) => ({ ...x, id: nombreFuncion(x.id) }))
+  const plantilla = (clave: string) => `rellenar(${JSON.stringify(traducirReferencias(String(n.config[clave]), nodos))}, estado)`
+  const id = JSON.stringify(nombreFuncion(n.id))
+  const conConfig = n.tipo === 'herramienta'
+  const cuerpo = ((): string => {
+    switch (n.tipo) {
+      case 'inicio': return `return contenido(${id}, estado.entrada)`
+      case 'prompt': return `return contenido(${id}, ${plantilla('texto')})`
+      case 'fin': return `return contenido(${id}, ${plantilla('resultado')})`
+      case 'modelo': return `return contenido(${id}, await preguntar(${modelo(n)}, ${plantilla('sistema')}, ${plantilla('mensaje')}))`
+      case 'documentos': return `return contenido(${id}, await buscarDocumentos(${JSON.stringify(n.config.carpeta)}, ${plantilla('consulta')}, ${n.config.maximo}))`
+      case 'aprobacion': return `return decision(${id}, pedirAprobacion(${JSON.stringify(n.nombre)}, ${plantilla('mensaje')}))`
+      case 'herramienta': {
+        const herramientas = n.config.servicio === 'web' ? `await navegador(${JSON.stringify(n.config.permisoWeb)})` : `${n.config.servicio}(${JSON.stringify(n.config.permiso)})`
+        return `const herramientas = ${herramientas}\n  return contenido(${id}, await usarHerramientas(${modelo(n)}, herramientas, ${plantilla('instruccion')}, config))`
+      }
+      case 'condicion': {
+        const valor = JSON.stringify(String(n.config.valor).trim().toLowerCase())
+        const prueba = {
+          contiene: `texto.toLowerCase().includes(${valor})`,
+          igual: `texto.trim().toLowerCase() === ${valor}`,
+          vacio: `!texto.trim()`,
+          ia: `await decidir(${n.config.regla === 'ia' ? modelo(n) : ''}, ${JSON.stringify(n.config.pregunta)}, texto)`,
+        }[String(n.config.regla)]
+        return `const texto = ${plantilla('texto')}\n  return decision(${id}, ${prueba})`
+      }
+    }
+  })()
+  return `async function ${nombreFuncion(n.id)}(estado: EstadoFlujo${conConfig ? ', config: LangGraphRunnableConfig' : ''}) {\n  ${cuerpo}\n}`
+}
+
+/** `propias` sustituye la función de los nodos que la IA ha adaptado. El resto del archivo no depende de la IA. */
+export function crearGrafo(f: Flujo, propias: Record<string, string> = {}): string {
+  const hay = (...tipos: Nodo['tipo'][]) => f.nodos.some((n) => tipos.includes(n.tipo))
+  const servicios = new Set(f.nodos.filter((n) => n.tipo === 'herramienta').map((n) => n.config.servicio))
+  const proveedores = new Set(f.nodos.filter(usaModelo).map((n) => n.config.proveedor as Proveedor))
+  const deModelo = [...(hay('modelo') ? ['preguntar'] : []), ...(f.nodos.some((n) => n.tipo === 'condicion' && n.config.regla === 'ia') ? ['decidir'] : [])]
+  const inicio = f.nodos.find((n) => n.tipo === 'inicio')!
+  const s = JSON.stringify
+  const paso = (id: string) => s(nombreFuncion(id))
+  const importa = [
+    ...(proveedores.has('anthropic') ? [`import { ChatAnthropic } from '@langchain/anthropic'`] : []),
+    ...(proveedores.has('google') ? [`import { ChatGoogleGenerativeAI } from '@langchain/google-genai'`] : []),
+    `import { END, MemorySaver, START, StateGraph${servicios.size ? ', type LangGraphRunnableConfig' : ''} } from '@langchain/langgraph'`,
+    ...(proveedores.has('openai') ? [`import { ChatOpenAI } from '@langchain/openai'`] : []),
+    ...(hay('aprobacion') ? [`import { pedirAprobacion } from './lib/aprobacion.ts'`] : []),
+    ...(hay('documentos') ? [`import { buscarDocumentos } from './lib/documentos.ts'`] : []),
+    ...(servicios.has('drive') ? [`import { drive } from './lib/drive.ts'`] : []),
+    `import { contenido, ${hay('condicion', 'aprobacion') ? 'decision, ' : ''}Estado, rellenar, type EstadoFlujo } from './lib/estado.ts'`,
+    ...(servicios.has('gmail') ? [`import { gmail } from './lib/gmail.ts'`] : []),
+    ...(servicios.size ? [`import { usarHerramientas } from './lib/herramienta.ts'`] : []),
+    ...(deModelo.length ? [`import { ${deModelo.join(', ')} } from './lib/modelo.ts'`] : []),
+    ...(servicios.has('web') ? [`import { cerrarNavegador, navegador } from './lib/navegador.ts'`] : []),
+  ]
+  const uniones = f.nodos.flatMap((n) => {
+    if (n.tipo === 'fin') return [`  .addEdge(${paso(n.id)}, END)`]
+    const a = (salida: string) => paso(f.conexiones.find((c) => c.desde === n.id && c.salida === salida)!.hasta)
+    if (n.tipo === 'condicion' || n.tipo === 'aprobacion') return [`  .addConditionalEdges(${paso(n.id)}, (estado) => estado.ruta, { si: ${a('si')}, no: ${a('no')} })`]
+    return [`  .addEdge(${paso(n.id)}, ${a('salida')})`]
+  })
+  // El texto fijo antes de cada nombre impide que uno como «@ts-nocheck» sea una orden para TypeScript.
+  return `// Flujo: ${comentario(f.nombre)}
+// Creado por FlowSketch a partir del dibujo. Si lo editas, FlowSketch te avisará antes de reemplazarlo.
+${importa.join('\n')}
+
+export const PREGUNTA = ${s(inicio.config.pregunta)}
+
+${f.nodos.map((n) => `// Nodo: ${comentario(n.nombre)}\n${Object.hasOwn(propias, n.id) ? propias[n.id] : funcionDe(n, f)}`).join('\n\n')}
+
+export const grafo = new StateGraph(Estado)
+${f.nodos.map((n) => `  .addNode(${paso(n.id)}, ${nombreFuncion(n.id)})`).join('\n')}
+  .addEdge(START, ${paso(inicio.id)})
+${uniones.join('\n')}
+  .compile({ checkpointer: new MemorySaver() })
+
+export const cerrar = async (): Promise<void> => {${servicios.has('web') ? ' await cerrarNavegador() ' : ''}}
+`
+}
+
+const ALCANCES: Record<string, Record<string, string[]>> = {
+  gmail: { leer: ['gmail.readonly'], crear: ['gmail.readonly', 'gmail.compose'], todo: ['gmail.modify'] },
+  drive: { leer: ['drive.readonly'], crear: ['drive.readonly', 'drive.file'], todo: ['drive'] },
+}
+
+export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): Record<string, string> {
+  const problemas = revisarFlujo(f)
+  if (problemas.length) throw new Aviso(problemas[0]!.mensaje)
+  const herramientas = f.nodos.filter((n) => n.tipo === 'herramienta')
+  const servicios = new Set(herramientas.map((n) => String(n.config.servicio)))
+  const usaGoogle = servicios.has('gmail') || servicios.has('drive')
+  const proveedores = new Set(f.nodos.filter(usaModelo).map((n) => n.config.proveedor as Proveedor))
+  const documentos = f.nodos.filter((n) => n.tipo === 'documentos')
+
+  const libs = ['aprobacion', 'estado', ...(proveedores.size ? ['modelo'] : []), ...(documentos.length ? ['documentos'] : []), ...(servicios.size ? ['herramienta'] : []),
+    ...(usaGoogle ? ['google'] : []), ...(servicios.has('gmail') ? ['gmail'] : []), ...(servicios.has('drive') ? ['drive'] : []), ...(servicios.has('web') ? ['navegador'] : [])]
+  const base = (r: string) => readFileSync(path.join(RAIZ, 'template', r), 'utf8').replaceAll('\r\n', '\n')
+
+  const deps = ['@langchain/core', '@langchain/langgraph', ...[...proveedores].map((p) => PROVEEDORES[p].paquete), ...(servicios.size ? ['langchain', 'zod'] : []),
+    ...(documentos.length || servicios.has('drive') ? ['unpdf'] : []), ...(usaGoogle ? ['google-auth-library'] : []), ...(servicios.has('web') ? ['@langchain/mcp-adapters'] : [])]
+  const slug = nombreArchivo(f.nombre)
+  const paquete = {
+    name: slug, version: '0.1.0', private: true, type: 'module', engines: { node: '>=22.18' },
+    scripts: {
+      start: 'node --env-file-if-exists=.env src/index.ts',
+      ...(usaGoogle ? { google: 'node --env-file-if-exists=.env src/google-login.ts' } : {}),
+      typecheck: 'tsc -p tsconfig.json',
+    },
+    dependencies: { ...Object.fromEntries(deps.sort().map((d) => [d, VERSIONES[d]])), ...(servicios.has('web') ? { '@playwright/mcp': PLAYWRIGHT_MCP } : {}) },
+    devDependencies: { '@types/node': VERSIONES['@types/node'], typescript: VERSIONES.typescript },
+  }
+  const env = [
+    ...[...proveedores].map((p) => `${PROVEEDORES[p].clave}=`),
+    ...(usaGoogle ? ['', '# Cliente OAuth de tipo «App de escritorio», creado en Google Cloud', 'GOOGLE_CLIENT_ID=', 'GOOGLE_CLIENT_SECRET='] : []),
+    '', '# LangSmith guarda cada ejecución, con sus textos, en un servicio externo',
+    `LANGSMITH_TRACING=${f.langsmith}`, ...(f.langsmith ? ['LANGSMITH_API_KEY=', `LANGSMITH_PROJECT=${slug}`] : []),
+  ].join('\n').trimStart()
+  const apis = [servicios.has('gmail') && 'Gmail API', servicios.has('drive') && 'Google Drive API'].filter(Boolean).join(' y ')
+  const pasos = [
+    'Instala lo necesario: `npm install`', 'Copia `.env.example` como `.env` y completa las claves.',
+    ...(documentos.length ? [`Pon tus PDF, Markdown o textos en ${[...new Set(documentos.map((n) => `\`${n.config.carpeta}/\``))].join(' y ')}.`] : []),
+    ...(usaGoogle ? [`En Google Cloud, crea un proyecto, activa ${apis}, configura la pantalla de consentimiento y crea un cliente OAuth de tipo «App de escritorio». Pon sus datos en \`.env\`.`, 'Conecta tu cuenta: `npm run google`'] : []),
+    ...(servicios.has('web') ? ['Ten Google Chrome instalado.'] : []),
+    'Ejecuta el flujo: `npm start`',
+  ]
+  const alcances = [...new Set(herramientas.flatMap((n) => ALCANCES[String(n.config.servicio)]?.[String(n.config.permiso)] ?? []))]
+
+  return {
+    'package.json': `${JSON.stringify(paquete, null, 2)}\n`,
+    'tsconfig.json': base('tsconfig.json'),
+    '.gitignore': 'node_modules/\n.env\n.env.*\n!.env.example\n.credenciales/\n.indice/\n.respaldo/\n',
+    '.env.example': `${env}\n`,
+    'README.md': `# ${comentario(f.nombre)}\n\nProyecto LangGraph creado con FlowSketch. Necesita Node.js 22.18 o posterior.\n\n${pasos.map((p, i) => `${i + 1}. ${p}`).join('\n')}\n\nEl flujo está en \`src/grafo.ts\`.${servicios.size ? ' Enviar, modificar, borrar, pulsar y escribir siempre te piden aprobación.' : ''}\n`,
+    'src/index.ts': base('src/index.ts'),
+    'src/grafo.ts': crearGrafo(f, propias),
+    ...Object.fromEntries(libs.map((l) => [`src/lib/${l}.ts`, base(`src/lib/${l}.ts`)])),
+    ...(usaGoogle ? {
+      'src/google-login.ts': base('src/google-login.ts'),
+      'src/lib/permisos.ts': `// Los permisos mínimos que necesita este flujo.\nexport const PERMISOS = ${JSON.stringify(alcances.map((a) => `https://www.googleapis.com/auth/${a}`), null, 2)}\n`,
+    } : {}),
+  }
+}
