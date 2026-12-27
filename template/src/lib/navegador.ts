@@ -48,8 +48,6 @@ export const direccionPermitida = async (direccion: string): Promise<boolean> =>
  */
 async function abrirFiltro(): Promise<{ puerto: number; cerrar: () => void }> {
   const fija = (ips: Ip[]) => ((_sitio, opciones, listo) => (opciones.all ? listo(null, ips) : listo(null, ips[0]!.address, ips[0]!.family))) as net.LookupFunction
-  const conexiones = new Set<net.Socket>()
-  const seguir = (c: net.Socket) => { conexiones.add(c); c.on('close', () => conexiones.delete(c)) }
   // Son de cada conexión y no se copian. Además, un sitio puede mandarlas mal para que `writeHead` falle.
   const propias = /^(connection|keep-alive|proxy-.*|te|trailer|transfer-encoding|upgrade)$/i
   const copiar = (h: http.IncomingHttpHeaders) => Object.fromEntries(Object.entries(h).filter(([k]) => !propias.test(k)))
@@ -70,7 +68,6 @@ async function abrirFiltro(): Promise<{ puerto: number; cerrar: () => void }> {
         respuesta.destroy()
       }
     })
-    salida.on('socket', seguir)
     salida.on('error', () => respuesta.destroy())
     respuesta.on('close', () => salida.destroy())
     peticion.pipe(salida)
@@ -88,12 +85,13 @@ async function abrirFiltro(): Promise<{ puerto: number; cerrar: () => void }> {
       remoto.pipe(cliente)
       cliente.pipe(remoto)
     })
-    seguir(remoto)
     remoto.on('error', () => cliente.destroy())
     remoto.on('close', () => cliente.destroy())
     cliente.on('close', () => remoto.destroy())
   })
-  servidor.on('connection', seguir)
+  // Al cortar la conexión con el navegador se corta también la que va al sitio.
+  const conexiones = new Set<net.Socket>()
+  servidor.on('connection', (c) => { conexiones.add(c); c.on('close', () => conexiones.delete(c)) })
   await new Promise<void>((listo, fallar) => { servidor.once('error', fallar); servidor.listen(0, '127.0.0.1', listo) })
   return { puerto: (servidor.address() as AddressInfo).port, cerrar: () => { servidor.close(); for (const c of conexiones) c.destroy() } }
 }

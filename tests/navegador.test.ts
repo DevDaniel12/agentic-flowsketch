@@ -336,13 +336,37 @@ test('una respuesta mal hecha no cierra el programa, y cerrar corta lo que queda
   await new Promise((ok) => sitio.once('listening', ok))
   try {
     await navegador('leer')
-    const filtro = Number(new URL(web.args[web.args.indexOf('--proxy-server') + 1]!).port)
+    let filtro = Number(new URL(web.args[web.args.indexOf('--proxy-server') + 1]!).port)
     NOMBRES['local.test'] = ['127.0.0.1']
     mock.method(net.BlockList.prototype, 'check', () => false)
     const pedir = (ruta: string) => new Promise<number | string>((ok) => {
       http.get({ host: '127.0.0.1', port: filtro, path: `http://local.test:${(sitio.address() as AddressInfo).port}/${ruta}`, agent: false }, (r) => { r.resume(); ok(r.statusCode!) }).on('error', () => ok('cortada'))
     })
     assert.deepEqual([await pedir('a'), await pedir('b'), await pedir('c')], [200, 'cortada', 204])
+    // Si el navegador cancela o se cierra mientras se busca el sitio, no se abre ninguna conexión.
+    for (const connect of [false, true]) {
+      let encontrar = () => {}
+      let buscando = () => {}
+      const busca = new Promise<void>((ok) => { buscando = ok })
+      const lento = mock.method(dns, 'lookup', () => { buscando(); return new Promise((ok) => { encontrar = () => ok([{ address: '127.0.0.1', family: 4 }]) }) })
+      const conecta = mock.method(net.Socket.prototype, 'connect')
+      const destino = `local.test:${(sitio.address() as AddressInfo).port}`
+      const p = http.request({ host: '127.0.0.1', port: filtro, agent: false, ...(connect ? { method: 'CONNECT', path: destino } : { path: `http://${destino}/nunca` }) }).on('error', () => {})
+      p.end()
+      await busca
+      if (connect) await cerrarNavegador()
+      else p.destroy()
+      await new Promise((ok) => setTimeout(ok, 100))
+      const antes = conecta.mock.callCount()
+      encontrar()
+      await new Promise((ok) => setTimeout(ok, 100))
+      assert.equal(conecta.mock.callCount(), antes)
+      conecta.mock.restore()
+      lento.mock.restore()
+      mock.method(dns, 'lookup', async () => [{ address: '127.0.0.1', family: 4 }])
+    }
+    await navegador('leer')
+    filtro = Number(new URL(web.args[web.args.indexOf('--proxy-server') + 1]!).port)
     const colgada = pedir('nunca')
     while (!abiertas.size) await new Promise((ok) => setTimeout(ok, 10))
     await cerrarNavegador()
