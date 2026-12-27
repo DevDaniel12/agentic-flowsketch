@@ -73,7 +73,11 @@ async function flujo(...pasos: Llamada[]) {
   grafo = grafo.compile({ checkpointer: new MemorySaver() })
   const config = { configurable: { thread_id: '1' } }
   const leer = (e: any) => ({ salida: e.salida as string, pide: e[INTERRUPT]?.[0]?.value as { titulo: string; detalle: string } | undefined })
-  return { inicio: leer(await grafo.invoke({ salida: '' }, config)), decidir: async (r: unknown) => leer(await grafo.invoke(new Command({ resume: r }), config)) }
+  return { inicio: leer(await grafo.invoke({ salida: '' }, config)), decidir: async (r: unknown) => {
+    // Como la terminal: la respuesta lleva lo que se mostró.
+    const detalle = ((await grafo.getState(config)).tasks[0]?.interrupts[0]?.value as { detalle?: string } | undefined)?.detalle
+    return leer(await grafo.invoke(new Command({ resume: r && typeof r === 'object' ? { ...r, detalle } : r }), config))
+  } }
 }
 const abrir = (url = 'https://sitio.test/'): Llamada => ['browser_navigate', { url }]
 const pulsar = (target: string): Llamada => ['browser_click', { target }]
