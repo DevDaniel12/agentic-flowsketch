@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { Aviso, revisarFlujo, traducirReferencias, nombreArchivo, type Flujo, type Nodo } from '../shared/flujo.ts'
+import { separarOrigenes } from '../shared/origenes.ts'
 
 export const RAIZ = path.resolve(import.meta.dirname, '..')
 const VERSIONES = JSON.parse(readFileSync(path.join(RAIZ, 'package.json'), 'utf8')).dependencies as Record<string, string>
@@ -36,12 +37,13 @@ export function funcionDe(n: Nodo, f: Flujo): string {
       case 'prompt': return `return contenido(${id}, ${plantilla('texto')})`
       case 'fin': return `return contenido(${id}, ${plantilla('resultado')})`
       case 'modelo': return `return contenido(${id}, await preguntar(${modelo(n)}, ${plantilla('sistema')}, ${plantilla('mensaje')}))`
-      case 'documentos': return `return contenido(${id}, await buscarDocumentos(${JSON.stringify(n.config.carpeta)}, ${plantilla('consulta')}, ${n.config.maximo}))`
+      case 'documentos': return `return contenido(${id}, await buscarDocumentos(${JSON.stringify(separarOrigenes(String(n.config.origen)))}, ${plantilla('consulta')}, ${n.config.maximo}))`
       case 'aprobacion': return `return decision(${id}, pedirAprobacion(${JSON.stringify(n.nombre)}, ${plantilla('mensaje')}))`
       case 'herramienta': {
         const herramientas = n.config.servicio === 'web' ? `await navegador(${JSON.stringify(n.config.permisoWeb)})` : `${n.config.servicio}(${JSON.stringify(n.config.permiso)})`
         return `const herramientas = ${herramientas}\n  return contenido(${id}, await usarHerramientas(${modelo(n)}, herramientas, ${plantilla('instruccion')}, config))`
       }
+      case 'rutas': case 'evaluador': case 'orquestador': case 'unir': throw new Aviso(`El nodo «${n.nombre}» todavía no crea código.`)
       case 'condicion': {
         const valor = JSON.stringify(String(n.config.valor).trim().toLowerCase())
         const prueba = {
@@ -145,7 +147,7 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   const apis = [servicios.has('gmail') && 'Gmail API', servicios.has('drive') && 'Google Drive API'].filter(Boolean).join(' y ')
   const pasos = [
     'Instala lo necesario: `npm install`', 'Copia `.env.example` como `.env` y completa las claves.',
-    ...(documentos.length ? [`Pon tus PDF, Markdown o textos en ${[...new Set(documentos.map((n) => `\`${n.config.carpeta}/\``))].join(' y ')}.`] : []),
+    ...(documentos.length ? [`Pon tus PDF, Markdown o textos en ${[...new Set(documentos.flatMap((n) => separarOrigenes(String(n.config.origen))).map((o) => `\`${o}\``))].join(' y ')}.`] : []),
     ...(usaGoogle ? [`En Google Cloud, crea un proyecto, activa ${apis}, configura la pantalla de consentimiento y crea un cliente OAuth de tipo «App de escritorio». Pon sus datos en \`.env\`.`, 'Conecta tu cuenta: `npm run google`'] : []),
     ...(servicios.has('web') ? ['Ten Google Chrome instalado.'] : []),
     'Ejecuta el flujo: `npm start`',

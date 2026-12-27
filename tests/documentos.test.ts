@@ -28,7 +28,7 @@ async function proyecto(t: TestContext, archivos: Record<string, string | Buffer
   const modulo = pathToFileURL(path.join(dir, 'src/lib/documentos.ts')).href
   const { buscarDocumentos } = (await import(modulo)) as Modulo
   const indices = async () => (await fs.readdir(path.join(dir, '.indice'))).map((n) => path.join(dir, '.indice', n))
-  return { dir, modulo, poner, indices, buscar: (consulta: string, carpeta = 'documentos') => buscarDocumentos(carpeta, consulta, 5) }
+  return { dir, modulo, poner, indices, buscar: (consulta: string, carpeta = 'documentos') => buscarDocumentos([carpeta], consulta, 5) }
 }
 
 /** Ejecuta algo y devuelve qué documentos se abrieron de verdad. */
@@ -118,7 +118,7 @@ test('nodos y procesos en paralelo no se pisan ni corrompen el índice', async (
   assert.equal(abiertos.length, 30)
 
   for (const i of await p.indices()) await fs.rm(i)
-  const codigo = `const { buscarDocumentos: b } = await import(${JSON.stringify(p.modulo)}); console.log((await Promise.all([b('uno', 'uno3', 1), b('dos', 'dos5', 1)])).map((x) => x.split('\\n')[0]).join())`
+  const codigo = `const { buscarDocumentos: b } = await import(${JSON.stringify(p.modulo)}); console.log((await Promise.all([b(['uno'], 'uno3', 1), b(['dos'], 'dos5', 1)])).map((x) => x.split('\\n')[0]).join())`
   const salidas = await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', codigo])))
   for (const { stdout } of salidas) assert.equal(stdout.trim(), '[3.md],[5.md]')
   assert.equal((await p.indices()).length, 2, 'quedaron archivos temporales')

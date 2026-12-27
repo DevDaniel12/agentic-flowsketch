@@ -52,9 +52,9 @@ test('los campos desconocidos no pasan al flujo', () => {
 })
 
 test('la carpeta de documentos no puede salir del proyecto', () => {
-  for (const carpeta of ['../x', 'a/../../x', '/etc', 'C:/x', 'C:x', '..\\x', '.credenciales', 'a/.git', 'a\nb', 'a/.. /b']) {
+  for (const carpeta of ['../x', 'a/../../x', '/etc', 'C:/x', 'C:x', '..\\x', '.credenciales', 'a/.git', 'b\n../a', 'a/.. /b']) {
     const f = EJEMPLOS[0]!.crear()
-    f.nodos.find((n) => n.id === 'buscar')!.config.carpeta = carpeta
+    f.nodos.find((n) => n.id === 'buscar')!.config.origen = carpeta
     assert.match(revisarFlujo(f).map((p) => p.mensaje).join(), /debe estar dentro del proyecto/, JSON.stringify(carpeta))
   }
 })

@@ -1,18 +1,22 @@
 // El modelo de un flujo. Lo comparten el editor y el servidor.
+import { revisarOrigen, separarOrigenes } from './origenes.ts'
 
-export type Tipo = 'inicio' | 'prompt' | 'modelo' | 'documentos' | 'herramienta' | 'condicion' | 'aprobacion' | 'fin'
-export type Salida = 'salida' | 'si' | 'no'
+export type Tipo = 'inicio' | 'prompt' | 'modelo' | 'documentos' | 'herramienta' | 'condicion' | 'rutas' | 'evaluador' | 'orquestador' | 'unir' | 'aprobacion' | 'fin'
+export type Salida = 'salida' | 'si' | 'no' | `ruta_${number}`
+export type Lado = 'arriba' | 'derecha' | 'abajo' | 'izquierda'
 export type Valor = string | number
 export type Config = Record<string, Valor>
 export type Nodo = { id: string; tipo: Tipo; nombre: string; x: number; y: number; config: Config; notas: string }
-export type Conexion = { id: string; desde: string; salida: Salida; hasta: string }
+/** Los lados solo dicen por dónde se dibuja la línea. Sin ellos sale por la derecha y entra por la izquierda. */
+export type Conexion = { id: string; desde: string; salida: Salida; hasta: string; ladoDesde?: Lado; ladoHasta?: Lado }
 export type Flujo = { version: 1; id: string; nombre: string; langsmith: boolean; nodos: Nodo[]; conexiones: Conexion[] }
 export type Problema = { nodo?: string; mensaje: string }
 
 export type Campo = {
   clave: string
   etiqueta: string
-  tipo: 'texto' | 'parrafo' | 'numero' | 'opcion'
+  /** `lista` guarda un elemento por línea. */
+  tipo: 'texto' | 'parrafo' | 'numero' | 'opcion' | 'lista'
   defecto: Valor
   opciones?: [valor: string, etiqueta: string][]
   ayuda?: string
@@ -67,7 +71,7 @@ export const TIPOS: Record<Tipo, Definicion> = {
     etiqueta: 'Documentos', resumen: 'Busca en PDF, Markdown y texto de una carpeta', entrada: true,
     salidas: [['salida', '']], admiteNotas: true,
     campos: [
-      { clave: 'carpeta', etiqueta: 'Carpeta', tipo: 'texto', defecto: 'documentos', ayuda: 'Dentro del proyecto creado.' },
+      { clave: 'origen', etiqueta: 'Carpetas o enlaces', tipo: 'lista', defecto: '', ayuda: 'La ruta de una carpeta o un enlace.' },
       { clave: 'consulta', etiqueta: 'Qué buscar', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true },
       { clave: 'maximo', etiqueta: 'Fragmentos', tipo: 'numero', defecto: 5, min: 1, max: 20 },
     ],
@@ -108,6 +112,39 @@ export const TIPOS: Record<Tipo, Definicion> = {
       ...usaModelo((c) => c.regla === 'ia'),
     ],
   },
+  rutas: {
+    etiqueta: 'Rutas', resumen: 'La IA elige uno de varios caminos', entrada: true, salidas: [], admiteNotas: true,
+    campos: [
+      { clave: 'texto', etiqueta: 'Texto que se clasifica', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true },
+      { clave: 'rutas', etiqueta: 'Caminos', tipo: 'lista', defecto: 'Ventas\nSoporte\nOtro', ayuda: 'Entre 2 y 8 nombres distintos.' },
+      { clave: 'criterio', etiqueta: 'Cómo elegir', tipo: 'parrafo', defecto: '', opcional: true },
+      ...usaModelo(),
+    ],
+  },
+  evaluador: {
+    etiqueta: 'Evaluador', resumen: 'Revisa un resultado y pide corregirlo', entrada: true,
+    salidas: [['si', 'Listo'], ['no', 'Corregir']], admiteNotas: true,
+    campos: [
+      { clave: 'texto', etiqueta: 'Texto que se evalúa', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true },
+      { clave: 'criterio', etiqueta: 'Qué debe cumplir', tipo: 'parrafo', defecto: '', plantilla: true },
+      { clave: 'intentos', etiqueta: 'Correcciones como máximo', tipo: 'numero', defecto: 3, min: 1, max: 10, ayuda: 'Al llegar al límite, sigue por «Listo» con la última versión y lo avisa.' },
+      ...usaModelo(),
+    ],
+  },
+  orquestador: {
+    etiqueta: 'Orquestador', resumen: 'Divide un trabajo en tareas y las reparte', entrada: true,
+    salidas: [['salida', '']], admiteNotas: true,
+    campos: [
+      { clave: 'objetivo', etiqueta: 'Trabajo que se divide', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true, ayuda: 'Cada nodo conectado recibe su tarea en {{tarea}}.' },
+      { clave: 'maximo', etiqueta: 'Tareas como máximo', tipo: 'numero', defecto: 3, min: 1, max: 10 },
+      ...usaModelo(),
+    ],
+  },
+  unir: {
+    etiqueta: 'Unir', resumen: 'Espera a varios caminos y junta sus resultados', entrada: true,
+    salidas: [['salida', '']], admiteNotas: false,
+    campos: [{ clave: 'texto', etiqueta: 'Resultado', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true, ayuda: '{{anterior}} contiene los resultados de todos los caminos.' }],
+  },
   aprobacion: {
     etiqueta: 'Aprobación', resumen: 'Se detiene hasta que una persona decide', entrada: true,
     salidas: [['si', 'Aprobado'], ['no', 'Rechazado']], admiteNotas: false,
@@ -120,6 +157,15 @@ export const TIPOS: Record<Tipo, Definicion> = {
 }
 
 export const NOMBRES_TIPO = Object.keys(TIPOS) as Tipo[]
+export const LADOS: Lado[] = ['arriba', 'derecha', 'abajo', 'izquierda']
+export const MAX_RUTAS = 8
+export const separarRutas = (t: string): string[] => t.split('\n').map((r) => r.trim()).filter(Boolean)
+/** Las salidas de un nodo. Las de Rutas dependen de sus caminos, por posición: ruta_1, ruta_2… */
+export const salidasDe = (n: Pick<Nodo, 'tipo' | 'config'>): [Salida, string][] =>
+  n.tipo === 'rutas' ? separarRutas(String(n.config.rutas)).slice(0, MAX_RUTAS).map((r, i) => [`ruta_${i + 1}`, r]) : TIPOS[n.tipo].salidas
+/** Una salida sin nombre puede ir a varios nodos, que trabajan a la vez. Las que eligen un camino llevan una sola conexión. */
+export const admiteVarias = (salida: Salida): boolean => salida === 'salida'
+
 export const configInicial = (tipo: Tipo): Config => Object.fromEntries(TIPOS[tipo].campos.map((c) => [c.clave, c.defecto]))
 export const camposVisibles = (n: Pick<Nodo, 'tipo' | 'config'>) => TIPOS[n.tipo].campos.filter((c) => !c.visible || c.visible(n.config))
 
@@ -154,6 +200,7 @@ export function leerFlujo(dato: unknown): Flujo {
     const tipo = n.tipo as Tipo
     const recibido = objeto(n.config ?? {}, `La configuración de «${id}»`)
     const config = configInicial(tipo)
+    if (tipo === 'documentos' && recibido.origen === undefined) recibido.origen = recibido.carpeta // Nombre anterior del campo.
     for (const c of TIPOS[tipo].campos) {
       const valor = recibido[c.clave]
       if (valor === undefined) continue
@@ -182,13 +229,18 @@ export function leerFlujo(dato: unknown): Flujo {
     const origen = nodos.find((n) => n.id === desde)
     const destino = nodos.find((n) => n.id === hasta)
     if (!origen || !destino) throw new Aviso('Una conexión apunta a un nodo que no existe.')
-    if (!TIPOS[origen.tipo].salidas.some(([s]) => s === c.salida)) throw new Aviso(`«${origen.nombre}» no tiene esa salida.`)
+    if (!salidasDe(origen).some(([s]) => s === c.salida)) throw new Aviso(`«${origen.nombre}» no tiene esa salida.`)
     if (!TIPOS[destino.tipo].entrada) throw new Aviso(`«${destino.nombre}» no admite entradas.`)
     const salida = c.salida as Salida
     const id = `${desde}-${salida}-${hasta}`
     if (vistas.has(id)) throw new Aviso('Hay una conexión repetida.')
     vistas.add(id)
-    return { id, desde, salida, hasta }
+    const lado = (clave: 'ladoDesde' | 'ladoHasta') => {
+      if (c[clave] === undefined) return {}
+      if (!LADOS.includes(c[clave] as Lado)) throw new Aviso('Una conexión tiene un lado que no existe.')
+      return { [clave]: c[clave] as Lado }
+    }
+    return { id, desde, salida, hasta, ...lado('ladoDesde'), ...lado('ladoHasta') }
   })
   const id = texto(f.id, 'El id del flujo', 64)
   if (!/^[\w-]+$/.test(id)) throw new Aviso('El id del flujo no es válido.')
@@ -211,11 +263,10 @@ export function revisarFlujo(f: Flujo): Problema[] {
   for (const n of f.nodos) nombres.set(igual(n.nombre), (nombres.get(igual(n.nombre)) ?? 0) + 1)
 
   for (const n of f.nodos) {
-    const def = TIPOS[n.tipo]
     if (!n.nombre) p.push({ nodo: n.id, mensaje: 'Un nodo no tiene nombre.' })
     else if (/[{}\r\n]/.test(n.nombre) || ['entrada', 'anterior'].includes(igual(n.nombre))) p.push({ nodo: n.id, mensaje: `«${n.nombre}» no puede usarse como nombre.` })
     else if (nombres.get(igual(n.nombre))! > 1) p.push({ nodo: n.id, mensaje: `Hay más de un nodo llamado «${n.nombre}».` })
-    for (const [salida, etiqueta] of def.salidas) {
+    for (const [salida, etiqueta] of salidasDe(n)) {
       const total = f.conexiones.filter((c) => c.desde === n.id && c.salida === salida).length
       const cual = etiqueta ? `la salida «${etiqueta}» de «${n.nombre}»` : `la salida de «${n.nombre}»`
       if (total === 0) p.push({ nodo: n.id, mensaje: `Conecta ${cual}.` })
@@ -228,7 +279,7 @@ export function revisarFlujo(f: Flujo): Problema[] {
         if (!['entrada', 'anterior'].includes(igual(ref!)) && !nombres.has(igual(ref!))) p.push({ nodo: n.id, mensaje: `«${n.nombre}» usa {{${ref}}}, que no existe.` })
       }
     }
-    if (n.tipo === 'documentos' && !carpetaValida(String(n.config.carpeta))) p.push({ nodo: n.id, mensaje: `La carpeta de «${n.nombre}» debe estar dentro del proyecto.` })
+    if (n.tipo === 'documentos') for (const o of separarOrigenes(String(n.config.origen))) { const mensaje = revisarOrigen(o); if (mensaje) p.push({ nodo: n.id, mensaje }) }
   }
 
   const recorrer = (desde: string[], pasos: (id: string) => string[]) => {
@@ -241,13 +292,11 @@ export function revisarFlujo(f: Flujo): Problema[] {
     const termina = recorrer(f.nodos.filter((n) => n.tipo === 'fin').map((n) => n.id), (id) => f.conexiones.filter((c) => c.hasta === id).map((c) => c.desde))
     for (const n of f.nodos) {
       if (!alcanza.has(n.id)) p.push({ nodo: n.id, mensaje: `«${n.nombre}» no está unido al Inicio.` })
-      else if (!termina.has(n.id) && TIPOS[n.tipo].salidas.every(([s]) => f.conexiones.some((c) => c.desde === n.id && c.salida === s))) p.push({ nodo: n.id, mensaje: `Desde «${n.nombre}» nunca se llega a un Fin.` })
+      else if (!termina.has(n.id) && salidasDe(n).every(([s]) => f.conexiones.some((c) => c.desde === n.id && c.salida === s))) p.push({ nodo: n.id, mensaje: `Desde «${n.nombre}» nunca se llega a un Fin.` })
     }
   }
   return p
 }
-
-const carpetaValida = (c: string) => /^[^\\:*?"<>|\x00-\x1f]+$/.test(c) && !c.startsWith('/') && !c.split('/').some((s) => s === '..' || s.startsWith('.'))
 
 /** El nombre de carpeta de un flujo: minúsculas, sin acentos y sin nada que un sistema de archivos interprete. */
 export function nombreArchivo(nombre: string): string {

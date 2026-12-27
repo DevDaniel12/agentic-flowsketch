@@ -119,7 +119,7 @@ test('los proyectos creados arrancan', { concurrency: true }, async (t) => {
   const locales = () => cadena('Locales', [
     pieza('inicio', 'inicio', {}), pieza('p', 'prompt', { texto: 'gatos {{entrada}}' }),
     pieza('c1', 'condicion', { regla: 'contiene', valor: 'GATOS' }), pieza('c2', 'condicion', { texto: '{{entrada}}', regla: 'igual', valor: 'Hola' }), pieza('c3', 'condicion', { texto: '{{N d}}', regla: 'vacio' }),
-    pieza('d', 'documentos', { carpeta: 'mis docs/ñ', maximo: 1 }), pieza('a', 'aprobacion', { mensaje: 'Revisa {{N d}}' }), pieza('fin', 'fin', { resultado: 'FIN {{N d}}' }),
+    pieza('d', 'documentos', { origen: 'mis docs/ñ', maximo: 1 }), pieza('a', 'aprobacion', { mensaje: 'Revisa {{N d}}' }), pieza('fin', 'fin', { resultado: 'FIN {{N d}}' }),
   ])
   const documentos = { 'mis docs/ñ/a.md': 'Los gatos duermen.' }
   await Promise.all([

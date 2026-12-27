@@ -117,8 +117,8 @@ export function buscarPorPalabras(fragmentos: Fragmento[], consulta: string, max
 // De uno en uno: si dos nodos usan la misma carpeta, el segundo aprovecha lo que leyó el primero.
 let turno: Promise<unknown> = Promise.resolve()
 
-export async function buscarDocumentos(carpeta: string, consulta: string, maximo: number): Promise<string> {
-  const lectura = turno.then(() => leerCarpeta(carpeta))
+export async function buscarDocumentos(origenes: string[], consulta: string, maximo: number): Promise<string> {
+  const lectura = turno.then(async () => { const todo: Fragmento[] = []; for (const o of origenes) todo.push(...(await leerCarpeta(o))); return todo })
   turno = lectura.catch(() => {})
   return buscarPorPalabras(await lectura, consulta, maximo).map((f) => `[${f.archivo}]\n${f.texto}`).join('\n\n---\n\n')
 }
