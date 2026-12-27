@@ -119,8 +119,8 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   const proveedores = new Set(f.nodos.filter(usaModelo).map((n) => n.config.proveedor as Proveedor))
   const documentos = f.nodos.filter((n) => n.tipo === 'documentos')
 
-  const libs = ['aprobacion', 'estado', ...(proveedores.size ? ['modelo'] : []), ...(documentos.length ? ['documentos', 'pdf'] : []), ...(servicios.size ? ['herramienta'] : []),
-    ...(usaGoogle ? ['google'] : []), ...(servicios.has('gmail') ? ['gmail'] : []), ...(servicios.has('drive') ? ['drive'] : []), ...(servicios.has('web') ? ['navegador'] : [])]
+  const libs = ['aprobacion', 'estado', ...(proveedores.size ? ['modelo'] : []), ...(documentos.length ? ['documentos'] : []), ...(documentos.length || servicios.has('drive') ? ['pdf'] : []), ...(servicios.size ? ['herramienta'] : []),
+    ...(usaGoogle ? ['google'] : []), ...(servicios.has('gmail') ? ['gmail', 'html'] : []), ...(servicios.has('drive') ? ['drive'] : []), ...(servicios.has('web') ? ['navegador'] : [])]
   const base = (r: string) => readFileSync(path.join(RAIZ, 'template', r), 'utf8').replaceAll('\r\n', '\n')
 
   const deps = ['@langchain/core', '@langchain/langgraph', ...[...proveedores].map((p) => PROVEEDORES[p].paquete), ...(servicios.size ? ['langchain', 'zod'] : []),
@@ -146,7 +146,7 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   const pasos = [
     'Instala lo necesario: `npm install`', 'Copia `.env.example` como `.env` y completa las claves.',
     ...(documentos.length ? [`Pon tus PDF, Markdown o textos en ${[...new Set(documentos.map((n) => `\`${n.config.carpeta}/\``))].join(' y ')}.`] : []),
-    ...(usaGoogle ? [`En Google Cloud, crea un proyecto, activa ${apis}, configura la pantalla de consentimiento y crea un cliente OAuth de tipo «App de escritorio». Pon sus datos en \`.env\`.`, 'Conecta tu cuenta: `npm run google`'] : []),
+    ...(usaGoogle ? [`En Google Cloud, crea un proyecto, activa ${apis}, configura la pantalla de consentimiento y crea un cliente OAuth de tipo «App de escritorio». Pon sus datos en \`.env\`. [Guía paso a paso](https://github.com/DevDaniel12/agentic-flowsketch/blob/main/docs/google.md)`, 'Conecta tu cuenta: `npm run google`'] : []),
     ...(servicios.has('web') ? ['Ten Google Chrome instalado.'] : []),
     'Ejecuta el flujo: `npm start`',
   ]

@@ -65,6 +65,19 @@ test('LangSmith solo se activa si se pide y los permisos son mínimos', () => {
   assert.ok(!('src/lib/gmail.ts' in crearProyecto(f)))
 })
 
+test('cada opción de Gmail y Drive pide sus permisos y crea código con tipos correctos', { concurrency: 3 }, async (t) => {
+  const PERMISOS = {
+    gmail: { leer: ['gmail.readonly'], crear: ['gmail.readonly', 'gmail.compose'], todo: ['gmail.modify'] },
+    drive: { leer: ['drive.readonly'], crear: ['drive.readonly', 'drive.file'], todo: ['drive'] },
+  }
+  await Promise.all(Object.entries(PERMISOS).flatMap(([servicio, opciones]) => Object.entries(opciones).map(([permiso, esperados]) => t.test(`${servicio}: ${permiso}`, async () => {
+    const f = con(1, (x) => { Object.assign(nodo(x, 'gmail').config, { servicio, permiso }) })
+    const pedidos = [...crearProyecto(f)['src/lib/permisos.ts']!.matchAll(/auth\/([\w.]+)/g)].map((m) => m[1])
+    assert.deepEqual(pedidos, esperados)
+    await sinErrores(f)
+  }))))
+})
+
 test('el archivo de claves de ejemplo tiene exactamente estas líneas', () => {
   const lineas = (f: Flujo) => crearProyecto(f)['.env.example']!.split('\n').filter((l) => l && !l.startsWith('#'))
   const google = ['GOOGLE_CLIENT_ID=', 'GOOGLE_CLIENT_SECRET=']
