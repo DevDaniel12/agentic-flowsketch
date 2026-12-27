@@ -114,11 +114,13 @@ export function borrar(f: Flujo, ids: string[]): Flujo {
 export const configurar = (f: Flujo, id: string, cambio: (n: Nodo) => Partial<Nodo>): Flujo => ({ ...f, nodos: f.nodos.map((n) => (n.id === id ? { ...n, ...cambio(n) } : n)) })
 
 export function nodoNuevo(f: Flujo, tipo: Tipo, { x, y }: Punto): Nodo {
-  const libre = (usados: string[], opcion: (i: number) => string) => { for (let i = 1; ; i++) if (!usados.includes(opcion(i))) return opcion(i) }
+  const libre = (usados: string[], opcion: (i: number) => string) => { for (let i = 1; ; i++) if (!usados.includes(igual(opcion(i)))) return opcion(i) }
+  // Muy lejos, sumar 30 no cambia el número y la búsqueda de sitio no terminaría.
+  y = Math.min(1e9, Math.max(-1e9, y))
   while (f.nodos.some((n) => Math.abs(n.x - x) < 210 && Math.abs(n.y - y) < 110)) y += 30
   return {
     id: libre(f.nodos.map((n) => n.id), (i) => `${tipo}_${i}`),
-    nombre: libre(f.nodos.map((n) => n.nombre), (i) => (i === 1 ? TIPOS[tipo].etiqueta : `${TIPOS[tipo].etiqueta} ${i}`)),
+    nombre: libre(f.nodos.map((n) => igual(n.nombre)), (i) => (i === 1 ? TIPOS[tipo].etiqueta : `${TIPOS[tipo].etiqueta} ${i}`)),
     tipo, x: Math.round(x), y: Math.round(y), config: configInicial(tipo), notas: '',
   }
 }

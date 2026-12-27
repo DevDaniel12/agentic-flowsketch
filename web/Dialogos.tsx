@@ -54,7 +54,7 @@ export function DialogoAbrir({ elegir, cerrar }: { elegir: (f: Flujo, enDisco: b
         })}
       </div>
       <h3>Tus flujos guardados</h3>
-      {guardados?.length ? <ul className="guardados">{guardados.map((g) => <li key={g.archivo}><button type="button" disabled={abriendo} onClick={() => void abrir(g.archivo)}>{g.nombre}</button></li>)}</ul>
+      {guardados?.length ? <ul className="guardados">{guardados.map((g) => <li key={g.archivo}><button type="button" disabled={abriendo} onClick={() => void abrir(g.archivo)}>{g.nombre.trim() || g.archivo}</button></li>)}</ul>
         : <p className="tenue">{guardados ? 'Todavía no has guardado ninguno.' : error ? 'No se pudo cargar la lista.' : 'Cargando…'}</p>}
     </Dialogo>
   )

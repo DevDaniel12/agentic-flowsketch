@@ -43,9 +43,15 @@ test('un flujo con ids o posiciones raras no rompe el lienzo', { timeout: 5000 }
   assert.equal(e.arrastre.constructor, undefined)
   assert.equal(e.medidas.constructor, undefined)
   const lejos = raro.nodos.find((n) => n.id === 'constructor')!
-  assert.ok(nodoNuevo(raro, 'modelo', lejos).y > lejos.y)
+  assert.ok(Number.isFinite(nodoNuevo(raro, 'modelo', lejos).y))
 })
 
 test('los ejemplos abiertos no tienen nombres que el editor rechace', () => {
   for (const { crear } of EJEMPLOS) { const f = crear(); for (const n of f.nodos) assert.equal(nombreMalo(f.nodos, n.id, n.nombre), undefined, n.nombre) }
+})
+
+test('un nodo nuevo no repite un nombre que solo cambia en las mayúsculas', () => {
+  const f = base()
+  f.nodos.find((n) => n.id === 'a')!.nombre = 'modelo'
+  assert.equal(nodoNuevo(f, 'modelo', { x: 0, y: 0 }).nombre, 'Modelo 2')
 })

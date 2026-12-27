@@ -1,5 +1,5 @@
 import { ReactFlowProvider } from '@xyflow/react'
-import { useEffect, useEffectEvent, useReducer, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import { vacio } from '../shared/ejemplos.ts'
 import type { Flujo } from '../shared/flujo.ts'
 import { guardarFlujo, mensajeDe, pedirEstado } from './api.ts'
@@ -18,11 +18,13 @@ export function App() {
   const [error, setError] = useState('')
   const { flujo } = editor
   const cambios = hayCambios(editor)
+  const ultimo = useRef(flujo)
+  useLayoutEffect(() => { ultimo.current = flujo }, [flujo])
   const cerrar = () => setDialogo(undefined)
 
   useEffect(() => { pedirEstado().then((e) => setIA(e.ia), () => setIA(false)) }, [])
 
-  const guardar = async () => {
+  const guardar = async (flujo = ultimo.current) => {
     setGuardando(true)
     try {
       await guardarFlujo(flujo)
@@ -37,8 +39,10 @@ export function App() {
   // Un proyecto sin su flujo guardado no se podría volver a crear desde el editor.
   const crear = async () => {
     try {
-      if (cambios || !editor.enDisco) await guardar()
-      setDialogo({ tipo: 'codigo', flujo })
+      let f = flujo
+      // Si se edita mientras se guarda, se guarda otra vez: el código sale siempre de lo que se ve.
+      if (cambios || !editor.enDisco) do { f = ultimo.current; await guardar(f) } while (f !== ultimo.current)
+      setDialogo({ tipo: 'codigo', flujo: f })
     } catch (e) { avisar(e) }
   }
 
