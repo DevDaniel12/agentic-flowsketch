@@ -1,0 +1,83 @@
+import { ReactFlowProvider } from '@xyflow/react'
+import { useEffect, useEffectEvent, useReducer, useState } from 'react'
+import { vacio } from '../shared/ejemplos.ts'
+import type { Flujo } from '../shared/flujo.ts'
+import { guardarFlujo, mensajeDe, pedirEstado } from './api.ts'
+import { DialogoAbrir, DialogoCodigo, DialogoDescartar } from './Dialogos.tsx'
+import { abrir, hayCambios, reducir } from './estado.ts'
+import { Lienzo, Paleta } from './Lienzo.tsx'
+import { Panel } from './Panel.tsx'
+
+type Dialogo = { tipo: 'abrir' } | { tipo: 'descartar'; seguir: () => void } | { tipo: 'codigo'; flujo: Flujo }
+
+export function App() {
+  const [editor, enviar] = useReducer(reducir, undefined, () => abrir(vacio(), false))
+  const [dialogo, setDialogo] = useState<Dialogo | undefined>({ tipo: 'abrir' })
+  const [ia, setIA] = useState<string | null>()
+  const [guardando, setGuardando] = useState(false)
+  const [error, setError] = useState('')
+  const { flujo } = editor
+  const cambios = hayCambios(editor)
+  const cerrar = () => setDialogo(undefined)
+
+  useEffect(() => { pedirEstado().then((e) => setIA(e.ia), (e) => setError(mensajeDe(e))) }, [])
+
+  const guardar = async () => {
+    setGuardando(true)
+    try {
+      await guardarFlujo(flujo)
+      enviar({ tipo: 'guardado', flujo })
+      setError('')
+    } finally {
+      setGuardando(false)
+    }
+  }
+  const guardarAqui = () => void guardar().catch((e) => setError(mensajeDe(e)))
+
+  const elegir = (nuevo: Flujo, enDisco: boolean) => {
+    const seguir = () => { enviar({ tipo: 'abrir', flujo: nuevo, enDisco }); setError(''); cerrar() }
+    if (cambios) setDialogo({ tipo: 'descartar', seguir })
+    else seguir()
+  }
+
+  const alPulsar = useEffectEvent((ev: KeyboardEvent) => {
+    if (!(ev.ctrlKey || ev.metaKey) || ev.altKey || ev.key.toLowerCase() !== 's') return
+    ev.preventDefault()
+    if (!dialogo && !guardando) guardarAqui()
+  })
+  // Al cerrar la pestaña solo el navegador puede avisar.
+  const alSalir = useEffectEvent((ev: BeforeUnloadEvent) => { if (cambios) ev.preventDefault() })
+  useEffect(() => {
+    const tecla = (ev: KeyboardEvent) => alPulsar(ev)
+    const salir = (ev: BeforeUnloadEvent) => alSalir(ev)
+    addEventListener('keydown', tecla)
+    addEventListener('beforeunload', salir)
+    return () => { removeEventListener('keydown', tecla); removeEventListener('beforeunload', salir) }
+  }, [])
+
+  return (
+    <div className="app">
+      <header className="barra">
+        <h1><img src="/icono.svg" alt="" width="26" height="26" /><span>FlowSketch</span></h1>
+        <input className="nombre" aria-label="Nombre del flujo" placeholder="Nombre del flujo" maxLength={80} autoComplete="off" value={flujo.nombre}
+          onChange={(ev) => { const nombre = ev.target.value; enviar({ tipo: 'cambiar', cambio: (f) => ({ ...f, nombre }) }) }} />
+        <span className={`estado${cambios ? ' pendiente' : ''}`} role="status">{guardando ? 'Guardando…' : cambios ? 'Cambios sin guardar' : editor.enDisco ? 'Guardado' : 'Nuevo, sin guardar'}</span>
+        {ia !== undefined && <span className={`ia${ia ? ' conectada' : ''}`} title="La IA que puede adaptar el código de los nodos">{ia ? `IA: ${ia}` : 'Sin IA conectada'}</span>}
+        <button type="button" onClick={() => setDialogo({ tipo: 'abrir' })}>Abrir</button>
+        <button type="button" disabled={guardando} onClick={guardarAqui} title="Ctrl+S">Guardar</button>
+        <button type="button" className="principal" onClick={() => setDialogo({ tipo: 'codigo', flujo })}>Crear código</button>
+      </header>
+      {error && <div className="aviso-error" role="alert"><span>{error}</span><button type="button" className="cerrar" aria-label="Cerrar el aviso" onClick={() => setError('')}>×</button></div>}
+      <ReactFlowProvider key={editor.apertura}>
+        <div className="zona">
+          <Paleta editor={editor} enviar={enviar} />
+          <Lienzo editor={editor} enviar={enviar} />
+          <Panel editor={editor} enviar={enviar} ia={ia} />
+        </div>
+      </ReactFlowProvider>
+      {dialogo?.tipo === 'abrir' && <DialogoAbrir elegir={elegir} cerrar={cerrar} />}
+      {dialogo?.tipo === 'descartar' && <DialogoDescartar nombre={flujo.nombre} guardar={guardar} seguir={dialogo.seguir} cerrar={cerrar} />}
+      {dialogo?.tipo === 'codigo' && <DialogoCodigo flujo={dialogo.flujo} cerrar={cerrar} />}
+    </div>
+  )
+}

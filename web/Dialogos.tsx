@@ -1,0 +1,142 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { EJEMPLOS, vacio } from '../shared/ejemplos.ts'
+import type { Flujo } from '../shared/flujo.ts'
+import { abrirFlujo, crearCodigo, listarFlujos, mensajeDe, type Codigo, type Guardado } from './api.ts'
+import { Icono } from './iconos.tsx'
+
+function Dialogo({ titulo, cerrar, children }: { titulo: string; cerrar: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const vivo = useRef(true)
+  useLayoutEffect(() => {
+    const d = ref.current!
+    vivo.current = true
+    d.showModal()
+    return () => { vivo.current = false; d.close() }
+  }, [])
+  return (
+    <dialog ref={ref} aria-labelledby="titulo-dialogo" onClose={() => { if (vivo.current) cerrar() }}>
+      <header><h2 id="titulo-dialogo">{titulo}</h2><button type="button" className="cerrar" aria-label="Cerrar" onClick={cerrar}>×</button></header>
+      {children}
+    </dialog>
+  )
+}
+
+export function DialogoAbrir({ elegir, cerrar }: { elegir: (f: Flujo, enDisco: boolean) => void; cerrar: () => void }) {
+  const [guardados, setGuardados] = useState<Guardado[]>()
+  const [abriendo, setAbriendo] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => { listarFlujos().then(setGuardados, (e) => setError(mensajeDe(e))) }, [])
+  const abrir = async (archivo: string) => {
+    setError('')
+    setAbriendo(true)
+    try { elegir(await abrirFlujo(archivo), true) } catch (e) { setError(mensajeDe(e)); setAbriendo(false) }
+  }
+  return (
+    <Dialogo titulo="¿Con qué flujo quieres trabajar?" cerrar={cerrar}>
+      {error && <p className="aviso-error" role="alert">{error}</p>}
+      <h3>Empieza uno nuevo</h3>
+      <div className="tarjetas">
+        {[...EJEMPLOS, { titulo: 'Flujo en blanco', crear: vacio }].map(({ titulo, crear }) => {
+          const tipos = [...new Set(crear().nodos.map((n) => n.tipo))]
+          return <button key={titulo} type="button" disabled={abriendo} onClick={() => elegir(crear(), false)}><span className="fila">{tipos.map((t) => <Icono key={t} tipo={t} />)}</span><strong>{titulo}</strong></button>
+        })}
+      </div>
+      <h3>Tus flujos guardados</h3>
+      {guardados?.length ? <ul className="guardados">{guardados.map((g) => <li key={g.archivo}><button type="button" disabled={abriendo} onClick={() => void abrir(g.archivo)}>{g.nombre}</button></li>)}</ul>
+        : <p className="tenue">{guardados ? 'Todavía no has guardado ninguno.' : error ? 'No se pudo cargar la lista.' : 'Cargando…'}</p>}
+    </Dialogo>
+  )
+}
+
+export function DialogoDescartar({ nombre, guardar, seguir, cerrar }: { nombre: string; guardar: () => Promise<void>; seguir: () => void; cerrar: () => void }) {
+  const [error, setError] = useState('')
+  const [guardando, setGuardando] = useState(false)
+  const guardarYSeguir = async () => {
+    setGuardando(true)
+    try { await guardar(); seguir() } catch (e) { setError(mensajeDe(e)); setGuardando(false) }
+  }
+  return (
+    <Dialogo titulo="Tienes cambios sin guardar" cerrar={cerrar}>
+      <p>Si abres otro flujo ahora, perderás los cambios de «{nombre || 'este flujo'}».</p>
+      {error && <p className="aviso-error" role="alert">{error}</p>}
+      <div className="acciones">
+        <button type="button" onClick={cerrar}>Seguir editando</button>
+        <button type="button" className="peligro" disabled={guardando} onClick={seguir}>Descartar cambios</button>
+        <button type="button" className="principal" disabled={guardando} onClick={() => void guardarYSeguir()}>Guardar y abrir</button>
+      </div>
+    </Dialogo>
+  )
+}
+
+function Copiar({ texto, que }: { texto: string; que: string }) {
+  const [estado, setEstado] = useState('Copiar')
+  return <button type="button" className="copiar" aria-label={`${estado}: ${que}`} onClick={() => navigator.clipboard.writeText(texto).then(() => setEstado('Copiado'), () => setEstado('No se pudo copiar'))}>{estado}</button>
+}
+
+function pasos(f: Flujo, carpeta: string): ReactNode[] {
+  const servicios = f.nodos.filter((n) => n.tipo === 'herramienta').map((n) => n.config.servicio)
+  const google = servicios.includes('gmail') || servicios.includes('drive')
+  const carpetas = [...new Set(f.nodos.filter((n) => n.tipo === 'documentos').map((n) => String(n.config.carpeta)))]
+  return [
+    <>Abre una terminal en la carpeta: <code>cd "{carpeta}"</code></>,
+    <>Instala lo necesario: <code>npm install</code></>,
+    <>Duplica <code>.env.example</code>, llama <code>.env</code> a la copia y completa ahí tus claves.</>,
+    ...carpetas.map((c) => <>Pon tus documentos en <code>{c}</code>, dentro de esa carpeta.</>),
+    ...(google ? [<>Prepara el acceso a Google como explica el <code>README.md</code> y conecta tu cuenta: <code>npm run google</code></>] : []),
+    ...(servicios.includes('web') ? [<>Ten Google Chrome instalado.</>] : []),
+    <>Ejecuta el flujo: <code>npm start</code></>,
+  ]
+}
+
+export function DialogoCodigo({ flujo, cerrar }: { flujo: Flujo; cerrar: () => void }) {
+  const [resultado, setResultado] = useState<Codigo | { error: string }>()
+  const [segundos, setSegundos] = useState(0)
+  const [confirmar, setConfirmar] = useState(false)
+  const [intento, setIntento] = useState(0)
+  useEffect(() => {
+    const corte = new AbortController()
+    const inicio = Date.now()
+    setResultado(undefined)
+    setSegundos(0)
+    const reloj = setInterval(() => setSegundos(Math.round((Date.now() - inicio) / 1000)), 1000)
+    crearCodigo(flujo, confirmar, corte.signal)
+      .then(setResultado, (e) => { if (!corte.signal.aborted) setResultado({ error: mensajeDe(e) }) })
+      .finally(() => clearInterval(reloj))
+    return () => { corte.abort(); clearInterval(reloj) }
+  }, [flujo, confirmar, intento])
+
+  if (!resultado) return (
+    <Dialogo titulo="Creando el código" cerrar={cerrar}>
+      <p role="status">{flujo.nodos.some((n) => n.notas.trim()) ? 'La IA adapta los nodos con instrucciones y después se comprueba el resultado. Puede tardar unos minutos.' : 'Se convierte el dibujo en código y se comprueba que no tenga errores.'}</p>
+      <progress aria-label="Creando el código" />
+      <p className="tenue">{segundos} s</p>
+      <div className="acciones"><button type="button" onClick={cerrar}>Cancelar</button></div>
+    </Dialogo>
+  )
+  if ('error' in resultado) return (
+    <Dialogo titulo="No se pudo crear el código" cerrar={cerrar}>
+      <p className="aviso-error" role="alert">{resultado.error}</p>
+      <div className="acciones"><button type="button" onClick={() => setIntento(intento + 1)}>Reintentar</button><button type="button" className="principal" onClick={cerrar}>Volver al flujo</button></div>
+    </Dialogo>
+  )
+  if ('cambiados' in resultado) return (
+    <Dialogo titulo="Editaste el código a mano" cerrar={cerrar}>
+      <p>Estos archivos cambiaron desde la última vez que se creó el proyecto:</p>
+      <ul className="archivos">{resultado.cambiados.map((a) => <li key={a}><code>{a}</code></li>)}</ul>
+      <p>Si continúas, se reemplazan por los del dibujo. Antes se guarda una copia en la carpeta <code>.respaldo</code> del proyecto.</p>
+      <div className="acciones"><button type="button" onClick={cerrar}>Dejarlos como están</button><button type="button" className="principal" onClick={() => { setConfirmar(true); setIntento(intento + 1) }}>Guardar copia y reemplazar</button></div>
+    </Dialogo>
+  )
+  return (
+    <Dialogo titulo="Código creado" cerrar={cerrar}>
+      {resultado.resumen && <p>{resultado.resumen}</p>}
+      <h3>Carpeta del proyecto</h3>
+      <div className="ruta"><code>{resultado.carpeta}</code><Copiar texto={resultado.carpeta} que="carpeta" /></div>
+      <h3>Pasos siguientes</h3>
+      <ol>{pasos(flujo, resultado.carpeta).map((p, i) => <li key={i}>{p}</li>)}</ol>
+      <div className="fila-titulo"><h3>Código del flujo <code>src/grafo.ts</code></h3><Copiar texto={resultado.codigo} que="código" /></div>
+      <pre tabIndex={0} aria-label="Código del flujo">{resultado.codigo}</pre>
+      <div className="acciones"><button type="button" className="principal" onClick={cerrar}>Listo</button></div>
+    </Dialogo>
+  )
+}
