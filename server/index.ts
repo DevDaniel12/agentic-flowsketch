@@ -9,7 +9,8 @@ import { crearProyecto, RAIZ } from './codigo.ts'
 import { dibujar, elegirIA, programar, type IA } from './ia.ts'
 import { comprobar, escribirEntero, guardarProyecto } from './proyecto.ts'
 
-type Opciones = { ia?: IA; datos?: string; dist?: string; estaticos?: (p: IncomingMessage, r: ServerResponse) => void }
+/** `instrucciones` permite que la IA adapte el código de un nodo. Apagado: la revisión de ese código todavía deja pasar órdenes ajenas. */
+type Opciones = { ia?: IA; datos?: string; dist?: string; instrucciones?: boolean; estaticos?: (p: IncomingMessage, r: ServerResponse) => void }
 
 async function leerCuerpo(p: IncomingMessage): Promise<Record<string, unknown>> {
   const partes: Buffer[] = []
@@ -77,7 +78,7 @@ async function servirDist(base: string, p: IncomingMessage, r: ServerResponse): 
   r.end(datos)
 }
 
-export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist'), estaticos = (p, r) => void servirDist(dist, p, r).catch((e) => falloAlServir(e, r)) }: Opciones = {}) {
+export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist'), instrucciones = false, estaticos = (p, r) => void servirDist(dist, p, r).catch((e) => falloAlServir(e, r)) }: Opciones = {}) {
   const flujos = path.join(datos, 'flujos')
   const proyectos = path.join(datos, 'proyectos')
   const conIA = (): IA => {
@@ -116,9 +117,11 @@ export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist')
     if (ruta === '/api/codigo') {
       const problemas = revisarFlujo(flujo)
       if (problemas.length) throw new Aviso(problemas[0]!.mensaje)
+      const conNotas = flujo.nodos.find((n) => n.notas.trim())
+      if (conNotas && !instrucciones) throw new Aviso(`«${conNotas.nombre}» tiene «Instrucciones para la IA», que todavía no están disponibles. Bórralas para crear el código.`)
       let resumen = ''
       let archivos = crearProyecto(flujo)
-      if (flujo.nodos.some((n) => n.notas.trim())) {
+      if (conNotas) {
         const r = await programar(conIA(), flujo, (propias) => comprobar(crearProyecto(flujo, propias)), senal)
         archivos = crearProyecto(flujo, r.propias)
         resumen = r.resumen

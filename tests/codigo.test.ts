@@ -217,13 +217,13 @@ test('git no incluye claves ni sesiones, y el proyecto creado no contiene ningun
     assert.ok(!JSON.stringify(a).includes('clave-secreta'))
     for (const linea of a['.env.example']!.split('\n').filter((l) => /KEY|SECRET|CLIENT_ID|TOKEN/.test(l))) assert.match(linea, /^[A-Z_]+=$/)
   }
-  await enProyecto({ ...archivos[1]!, '.env': 'ANTHROPIC_API_KEY=clave-secreta', '.credenciales/google.json': 'clave-secreta', '.respaldo/x/a.ts': '', '.indice/a.json': '' }, async (correr) => {
+  await enProyecto({ ...archivos[1]!, '.env': 'ANTHROPIC_API_KEY=clave-secreta', '.env.local': 'ANTHROPIC_API_KEY=clave-secreta', '.credenciales/google.json': 'clave-secreta', '.respaldo/x/a.ts': '', '.indice/a.json': '' }, async (correr) => {
     assert.equal((await correr(['init', '-q'], '', 'git')).codigo, 0)
     const r = await correr(['ls-files', '--others', '--exclude-standard'], '', 'git')
     assert.equal(r.codigo, 0, r.salida)
     const incluidos = r.salida.trim().split('\n')
     assert.ok(incluidos.includes('src/grafo.ts') && incluidos.includes('.env.example'), r.salida)
-    assert.deepEqual(incluidos.filter((x) => /^\.(env$|credenciales|respaldo|indice)/.test(x)), [])
+    assert.deepEqual(incluidos.filter((x) => /^\.(env(?!\.example$)|credenciales|respaldo|indice)/.test(x)), [])
   })
 })
 

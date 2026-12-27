@@ -155,7 +155,7 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   return {
     'package.json': `${JSON.stringify(paquete, null, 2)}\n`,
     'tsconfig.json': base('tsconfig.json'),
-    '.gitignore': 'node_modules/\n.env\n.credenciales/\n.indice/\n.respaldo/\n',
+    '.gitignore': 'node_modules/\n.env\n.env.*\n!.env.example\n.credenciales/\n.indice/\n.respaldo/\n',
     '.env.example': `${env}\n`,
     'README.md': `# ${comentario(f.nombre)}\n\nProyecto LangGraph creado con FlowSketch. Necesita Node.js 22.18 o posterior.\n\n${pasos.map((p, i) => `${i + 1}. ${p}`).join('\n')}\n\nEl flujo está en \`src/grafo.ts\`.${servicios.size ? ' Enviar, modificar, borrar, pulsar y escribir siempre te piden aprobación.' : ''}\n`,
     'src/index.ts': base('src/index.ts'),
