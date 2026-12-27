@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.orca/
+.env
+.env.*
+!.env.example
+*.log
