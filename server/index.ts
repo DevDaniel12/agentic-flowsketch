@@ -3,12 +3,13 @@ import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import Anthropic from '@anthropic-ai/sdk'
 import { Aviso, leerFlujo, nombreArchivo, revisarFlujo, type Flujo } from '../shared/flujo.ts'
 import { crearProyecto, RAIZ } from './codigo.ts'
 import { dibujar, elegirIA, programar, type IA } from './ia.ts'
 import { comprobar, escribirEntero, guardarProyecto } from './proyecto.ts'
 
-type Opciones = { ia?: IA; datos?: string; estaticos?: (p: IncomingMessage, r: ServerResponse) => void }
+type Opciones = { ia?: IA; datos?: string; dist?: string; estaticos?: (p: IncomingMessage, r: ServerResponse) => void }
 
 async function leerCuerpo(p: IncomingMessage): Promise<Record<string, unknown>> {
   const partes: Buffer[] = []
@@ -26,11 +27,17 @@ async function leerCuerpo(p: IncomingMessage): Promise<Record<string, unknown>> 
   throw new Aviso('La petición no tiene el formato esperado.')
 }
 
+const siNoExiste = <T>(hacer: () => T) => (e: NodeJS.ErrnoException): T => {
+  if (e.code === 'ENOENT') return hacer()
+  throw e
+}
+
 async function leerGuardado(archivo: string): Promise<Flujo> {
-  const t = await readFile(archivo, 'utf8').catch(() => { throw new Aviso('Ese flujo ya no existe.') })
+  const t = await readFile(archivo, 'utf8').catch(siNoExiste(() => { throw new Aviso('Ese flujo ya no existe.') }))
   try {
     return leerFlujo(JSON.parse(t))
   } catch (error) {
+    if (!(error instanceof SyntaxError || error instanceof Aviso)) throw error
     throw new Aviso(`El archivo ${path.basename(archivo)} está dañado.${error instanceof Aviso ? ` ${error.message}` : ''}`)
   }
 }
@@ -39,7 +46,7 @@ async function leerGuardado(archivo: string): Promise<Flujo> {
 export async function hayQueConstruir(raiz: string): Promise<boolean> {
   const hecho = await stat(path.join(raiz, 'dist', 'index.html')).catch(() => null)
   if (!hecho) return true
-  const rutas = ['vite.config.ts']
+  const rutas = ['vite.config.ts', 'package-lock.json']
   for (const d of ['web', 'shared']) rutas.push(d, ...(await readdir(path.join(raiz, d), { recursive: true })).map((r) => path.join(d, r)))
   const fechas = await Promise.all(rutas.map(async (r) => (await stat(path.join(raiz, r))).mtimeMs))
   return fechas.some((x) => x > hecho.mtimeMs)
@@ -47,18 +54,30 @@ export async function hayQueConstruir(raiz: string): Promise<boolean> {
 
 const TIPOS_ARCHIVO: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' }
 
-async function servirDist(p: IncomingMessage, r: ServerResponse): Promise<void> {
-  const base = path.join(RAIZ, 'dist')
+const TEXTO = { 'Content-Type': 'text/plain; charset=utf-8' }
+
+function falloAlServir(error: NodeJS.ErrnoException, r: ServerResponse): void {
+  // Una dirección con «%» suelto o con un carácter nulo es culpa de quien la pide.
+  if (error instanceof URIError || error.code === 'ERR_INVALID_ARG_VALUE') return void r.writeHead(400).end()
+  console.error(error)
+  r.writeHead(500, TEXTO).end('Algo falló en FlowSketch. El detalle está en la terminal.')
+}
+
+/** La cancelación misma, o un envío que la persona cortó. Cualquier otro error, aunque llegue después, es real. */
+const esCancelacion = (error: unknown, p: IncomingMessage, senal: AbortSignal) => error === p.errored ||
+  (senal.aborted && (error === senal.reason || error instanceof Anthropic.APIUserAbortError || (error instanceof Error && error.name === 'AbortError')))
+
+async function servirDist(base: string, p: IncomingMessage, r: ServerResponse): Promise<void> {
   const ruta = path.join(base, decodeURIComponent(new URL(p.url ?? '/', 'http://x').pathname))
   const archivo = ruta.startsWith(base + path.sep) && path.extname(ruta) ? ruta : path.join(base, 'index.html')
-  const datos = await readFile(archivo).catch(() => null)
-  if (!datos) return void r.writeHead(404).end()
+  const datos = await readFile(archivo).catch(siNoExiste(() => null))
+  if (!datos) return void r.writeHead(404, TEXTO).end(path.basename(archivo) === 'index.html' ? 'Falta el editor. Cierra FlowSketch y ejecuta «npm start».' : 'No existe.')
   r.setHeader('Content-Type', TIPOS_ARCHIVO[path.extname(archivo)] ?? 'application/octet-stream')
   r.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
   r.end(datos)
 }
 
-export function crearServidor({ ia, datos = RAIZ, estaticos = (p, r) => void servirDist(p, r).catch(() => r.writeHead(400).end()) }: Opciones = {}) {
+export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist'), estaticos = (p, r) => void servirDist(dist, p, r).catch((e) => falloAlServir(e, r)) }: Opciones = {}) {
   const flujos = path.join(datos, 'flujos')
   const proyectos = path.join(datos, 'proyectos')
   const conIA = (): IA => {
@@ -69,8 +88,11 @@ export function crearServidor({ ia, datos = RAIZ, estaticos = (p, r) => void ser
   async function api(p: IncomingMessage, ruta: string, senal: AbortSignal): Promise<unknown> {
     if (p.method === 'GET' && ruta === '/api/estado') return { ia: ia?.nombre ?? null }
     if (p.method === 'GET' && ruta === '/api/flujos') {
-      const archivos = (await readdir(flujos).catch(() => [])).filter((a) => /^[a-z0-9-]+\.json$/.test(a))
-      return Promise.all(archivos.map(async (a) => ({ archivo: a.slice(0, -5), nombre: await leerGuardado(path.join(flujos, a)).then((f) => f.nombre).catch(() => a.slice(0, -5)) })))
+      const archivos = (await readdir(flujos).catch(siNoExiste((): string[] => []))).filter((a) => /^[a-z0-9-]+\.json$/.test(a))
+      return Promise.all(archivos.map(async (a) => ({ archivo: a.slice(0, -5), nombre: await leerGuardado(path.join(flujos, a)).then((f) => f.nombre).catch((error: unknown) => {
+        console.error(`No se pudo leer ${a}: ${error}`)
+        return a.slice(0, -5)
+      }) })))
     }
     const uno = ruta.match(/^\/api\/flujos\/([a-z0-9-]+)$/)
     if (p.method === 'GET' && uno) return leerGuardado(path.join(flujos, `${uno[1]}.json`))
@@ -130,8 +152,8 @@ export function crearServidor({ ia, datos = RAIZ, estaticos = (p, r) => void ser
       const dato = await api(p, ruta, corte.signal)
       responder(dato === undefined ? 404 : 200, dato ?? { error: 'No existe.' })
     } catch (error) {
-      if (corte.signal.aborted || p.errored) return
-      if (error instanceof Aviso) return responder(400, { error: error.message })
+      if (esCancelacion(error, p, corte.signal)) return
+      if (error instanceof Aviso && !corte.signal.aborted) return responder(400, { error: error.message })
       console.error(error)
       responder(500, { error: 'Algo falló en FlowSketch. El detalle está en la terminal.' })
     }
@@ -142,7 +164,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   let estaticos: Opciones['estaticos']
   if (process.argv.includes('--dev')) {
     const { createServer: crearVite } = await import('vite')
-    const vite = await crearVite({ server: { middlewareMode: true }, appType: 'spa' })
+    const vite = await crearVite({ server: { middlewareMode: true, ws: { host: '127.0.0.1' } }, appType: 'spa' })
     estaticos = (p, r) => vite.middlewares(p, r)
   } else if (await hayQueConstruir(RAIZ)) {
     console.log('Preparando el editor…')

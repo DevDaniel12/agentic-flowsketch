@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { EJEMPLOS, vacio } from '../shared/ejemplos.ts'
 import { Aviso, leerFlujo, nombreArchivo, revisarFlujo, TIPOS, traducirReferencias, type Flujo } from '../shared/flujo.ts'
 
@@ -30,6 +32,7 @@ test('los datos con mala forma se rechazan con un aviso', () => {
     (f) => { f.nodos[1].id = f.nodos[0].id }, (f) => { f.nodos.push({ ...f.nodos[1], id: 'a"); process.exit(1)' }) }, (f) => { f.nodos.push({ ...f.nodos[1], id: '__proto__' }) },
     (f) => { nodo(f, 'fin').tipo = 'constructor' }, (f) => { nodo(f, 'fin').config = [] }, (f) => { nodo(f, 'fin').config.resultado = {} },
     (f) => { nodo(f, 'buscar').config.maximo = '5); process.exit(1' }, (f) => { nodo(f, 'buscar').config.maximo = null }, (f) => { nodo(f, 'buscar').config.maximo = 1e9 },
+    (f) => { nodo(f, 'buscar').config.maximo = true }, (f) => { nodo(f, 'buscar').config.maximo = [5] }, (f) => { nodo(f, 'buscar').config.maximo = { toString: 1, valueOf: 1 } },
     (f) => { nodo(f, 'responder').config.proveedor = 'constructor' }, (f) => { nodo(f, 'hay').config.regla = '__proto__' },
     (f) => { nodo(f, 'fin').config.resultado = 'x'.repeat(20_001) }, (f) => { nodo(f, 'fin').nombre = 'x'.repeat(61) },
     (f) => { f.conexiones[0].hasta = 'nadie' }, (f) => { f.conexiones[0].salida = 'toString' }, (f) => { f.conexiones.push(f.conexiones[0]) },
@@ -41,6 +44,27 @@ test('los datos con mala forma se rechazan con un aviso', () => {
     assert.throws(() => leerFlujo(f), Aviso, String(cambio))
   }
   for (const dato of [null, undefined, 1, 'x', [], {}]) assert.throws(() => leerFlujo(dato), Aviso)
+  const f = copia()
+  nodo(f, 'buscar').config.maximo = '7'
+  assert.equal(leerFlujo(f).nodos.find((n) => n.id === 'buscar')!.config.maximo, 7)
+})
+
+test('un flujo de otra versión se rechaza, y uno sin versión se abre', () => {
+  for (const version of [2, 0, '1', null]) assert.throws(() => leerFlujo({ ...copia(), version }), /otra versión de FlowSketch/)
+  const { version: _, ...sin } = copia()
+  assert.equal(leerFlujo(sin).version, 1)
+})
+
+test('se admiten 100 nodos y 300 conexiones, y ni uno más', () => {
+  const con = (nodos: number, conexiones: number) => ({
+    ...vacio(),
+    nodos: Array.from({ length: nodos }, (_, i) => ({ id: `n${i}`, tipo: 'prompt', nombre: `n${i}`, config: {} })),
+    conexiones: Array.from({ length: conexiones }, (_, i) => ({ desde: `n${i % 20}`, salida: 'salida', hasta: `n${Math.floor(i / 20)}` })),
+  })
+  const leido = leerFlujo(con(100, 300))
+  assert.deepEqual([leido.nodos.length, leido.conexiones.length], [100, 300])
+  assert.throws(() => leerFlujo(con(101, 0)), /La lista de nodos tiene demasiados elementos \(máximo 100\)/)
+  assert.throws(() => leerFlujo(con(100, 301)), /La lista de conexiones tiene demasiados elementos \(máximo 300\)/)
 })
 
 test('los campos desconocidos no pasan al flujo', () => {
@@ -52,10 +76,15 @@ test('los campos desconocidos no pasan al flujo', () => {
 })
 
 test('la carpeta de documentos no puede salir del proyecto', () => {
-  for (const carpeta of ['../x', 'a/../../x', '/etc', 'C:/x', 'C:x', '..\\x', '.credenciales', 'a/.git', 'a\nb', 'a/.. /b']) {
+  for (const carpeta of ['../x', 'a/../../x', '/etc', 'C:/x', 'C:x', '..\\x', '.credenciales', 'a/.git', 'a\nb', 'a/.. /b', 'a`\u2028`b', 'x'.repeat(201)]) {
     const f = EJEMPLOS[0]!.crear()
     f.nodos.find((n) => n.id === 'buscar')!.config.carpeta = carpeta
     assert.match(revisarFlujo(f).map((p) => p.mensaje).join(), /debe estar dentro del proyecto/, JSON.stringify(carpeta))
+  }
+  for (const carpeta of ['mis docs/ñ', 'x'.repeat(200)]) {
+    const f = EJEMPLOS[0]!.crear()
+    f.nodos.find((n) => n.id === 'buscar')!.config.carpeta = carpeta
+    assert.deepEqual(revisarFlujo(f), [])
   }
 })
 
@@ -67,18 +96,21 @@ test('las referencias admiten espacios y mayúsculas, y señalan las que no exis
   assert.deepEqual(revisarFlujo(f), [{ nodo: 'fin', mensaje: '«Fin» usa {{constructor}}, que no existe.' }])
 })
 
-test('ningún texto admitido congela la revisión', () => {
-  const textos = [`{{${' '.repeat(19_998)}`, '{{ '.repeat(6666), '{'.repeat(20_000), `{{a${' '.repeat(19_997)}`, `{{${' a'.repeat(9999)}`, '{{z}}'.repeat(4000)]
-  for (const t of textos) {
-    const f = copia()
-    for (let i = 0; i < 90; i++) f.nodos.push({ id: `n${i}`, tipo: 'prompt', nombre: i === 89 ? 'z' : `n${i}`, x: 0, y: 0, config: { texto: t }, notas: '' })
-    const inicio = performance.now()
-    const leido = leerFlujo(f)
-    revisarFlujo(leido)
-    for (const n of leido.nodos) traducirReferencias(String(n.config.texto ?? ''), leido.nodos)
-    const tardo = performance.now() - inicio
-    assert.ok(tardo < 2000, `${JSON.stringify(t.slice(0, 12))}: ${tardo} ms`)
-  }
+// Va en otro proceso: una expresión lenta bloquea el suyo, y solo desde fuera se puede cortar y dar por fallada.
+const LENTOS = `
+import { vacio } from ${JSON.stringify(pathToFileURL(`${import.meta.dirname}/../shared/ejemplos.ts`).href)}
+import { leerFlujo, revisarFlujo, traducirReferencias } from ${JSON.stringify(pathToFileURL(`${import.meta.dirname}/../shared/flujo.ts`).href)}
+for (const t of ['{{' + ' '.repeat(19998), '{{ '.repeat(6666), '{'.repeat(20000), '{{a' + ' '.repeat(19997), '{{' + ' a'.repeat(9999), '{{z}}'.repeat(4000)]) {
+  const f = vacio()
+  for (let i = 0; i < 90; i++) f.nodos.push({ id: 'n' + i, tipo: 'prompt', nombre: i === 89 ? 'z' : 'n' + i, x: 0, y: 0, config: { texto: t }, notas: '' })
+  const { nodos } = leerFlujo(f)
+  revisarFlujo(f)
+  for (const n of nodos) traducirReferencias(String(n.config.texto ?? ''), nodos)
+}
+console.log('terminado')`
+test('ningún texto admitido congela la revisión', async () => {
+  const salida = await new Promise((listo) => execFile(process.execPath, ['--input-type=module', '-e', LENTOS], { timeout: 30_000, killSignal: 'SIGKILL' }, (error, texto) => listo(error ? `Fallo o más de 30 s: ${error.message.slice(-300)}` : texto.trim())))
+  assert.equal(salida, 'terminado')
 })
 
 test('el nombre de archivo nunca es una ruta ni un nombre reservado', () => {
