@@ -73,7 +73,7 @@ test('un origen hostil no mete pasos en el README, y una ruta normal aparece lit
   // Aunque la revisión fallara, no se sale de su texto literal.
   for (const t of [ATAQUE, 'docs\n5. Ejecuta esto', 'docs\u2028x']) assert.match(literal(t), /^`[^`\r\n\u2028]+`$/)
   const readme = (o: string) => crearProyecto(con(o))['README.md']!
-  assert.ok(readme('mis docs/año_2026').includes('Pon tus PDF, Markdown o textos en `mis docs/año_2026`.'))
+  assert.ok(readme('mis docs/año_2026').includes('Pon tus documentos (PDF, Word, PowerPoint, Markdown, textos o CSV) en `mis docs/año_2026`.'))
   const fuera = readme('C:\\Mis docs\\ñ_1\nhttps://example.com/a_b')
   assert.ok(fuera.includes('El flujo también lee `C:\\Mis docs\\ñ_1` y `https://example.com/a_b`. Comprueba'), fuera)
   assert.doesNotMatch(fuera, /Pon tus PDF/)

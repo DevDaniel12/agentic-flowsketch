@@ -152,7 +152,7 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   const proveedores = new Set(f.nodos.filter(usaModelo).map((n) => n.config.proveedor as Proveedor))
 
   const libs = ['aprobacion', 'estado', ...(proveedores.size ? ['modelo'] : []), ...(documentos.length ? ['documentos'] : []), ...(documentosDrive ? ['documentos-drive'] : []), ...(documentos.length || servicios.has('web') ? ['direcciones'] : []),
-    ...(documentos.length || servicios.has('drive') ? ['pdf'] : []), ...(documentos.length || servicios.has('gmail') ? ['html'] : []), ...(servicios.size ? ['herramienta'] : []),
+    ...(documentos.length || servicios.has('drive') ? ['pdf'] : []), ...(documentos.length ? ['office'] : []), ...(documentos.length || servicios.has('gmail') ? ['html'] : []), ...(servicios.size ? ['herramienta'] : []),
     ...(usaGoogle ? ['google'] : []), ...(servicios.has('gmail') ? ['gmail'] : []), ...(servicios.has('drive') ? ['drive'] : []), ...(servicios.has('web') ? ['navegador'] : [])]
   const base = (r: string) => readFileSync(path.join(RAIZ, 'template', r), 'utf8').replaceAll('\r\n', '\n')
 
@@ -181,7 +181,7 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   const deFuera = origenes.filter((o) => !esDelProyecto(o))
   const pasos = [
     'Instala lo necesario: `npm install`', 'Copia `.env.example` como `.env` y completa las claves.',
-    ...(enProyecto.length ? [`Pon tus PDF, Markdown o textos en ${enProyecto.map(literal).join(' y ')}.`] : []),
+    ...(enProyecto.length ? [`Pon tus documentos (PDF, Word, PowerPoint, Markdown, textos o CSV) en ${enProyecto.map(literal).join(' y ')}.`] : []),
     ...(deFuera.length ? [`El flujo también lee ${deFuera.map(literal).join(' y ')}. Comprueba que quieres que lo haga.`] : []),
     ...(usaGoogle ? [`En Google Cloud, crea un proyecto, activa ${apis}, configura la pantalla de consentimiento y crea un cliente OAuth de tipo «App de escritorio». Pon sus datos en \`.env\`. [Guía paso a paso](https://github.com/DevDaniel12/agentic-flowsketch/blob/main/docs/google.md)`, 'Conecta tu cuenta: `npm run google`'] : []),
     ...(servicios.has('web') ? ['Ten Google Chrome instalado.'] : []),

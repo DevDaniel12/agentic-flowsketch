@@ -1,7 +1,6 @@
 // Lee documentos de Google Drive con la cuenta que conectaste. Solo lectura.
-import { avisar, descifrar, esDocumento, LIMITES, mensajeDe, SinConexion, type EnDrive } from './documentos.ts'
+import { avisar, avisarOmitidos, avisarSiCortada, cortarHoja, esDocumento, esOculto, esTipoDocumento, FORMATOS, LIMITES, mensajeDe, omitir, SinConexion, textoDeArchivo, type EnDrive, type Omitidos } from './documentos.ts'
 import { google } from './google.ts'
-import { textoDePdf } from './pdf.ts'
 
 const API = 'https://www.googleapis.com/drive/v3/files'
 const CARPETA = 'application/vnd.google-apps.folder'
@@ -23,19 +22,22 @@ async function pedir(ruta: string): Promise<Response> {
   }
 }
 
-const seLee = (a: Archivo) => !a.name.startsWith('.') && (a.mimeType in EXPORTAR || ['application/pdf', 'text/plain', 'text/markdown'].includes(a.mimeType) || esDocumento(a.name))
+const seLee = (a: Archivo) => !esOculto(a.name) && (a.mimeType in EXPORTAR || esTipoDocumento(a.mimeType) || esDocumento(a.name))
+const claseDe = ({ mimeType }: Archivo) => (mimeType === 'application/vnd.google-apps.shortcut' ? 'accesos directos' : mimeType.startsWith('application/vnd.google-apps.') ? 'otros archivos de Google' : undefined)
 
 async function textoDe(a: Archivo): Promise<string> {
   const formato = EXPORTAR[a.mimeType]
-  if (formato) return (await pedir(`/${a.id}/export?mimeType=${encodeURIComponent(formato)}`)).text()
+  if (formato) {
+    const texto = await (await pedir(`/${a.id}/export?mimeType=${encodeURIComponent(formato)}`)).text()
+    return formato === 'text/csv' ? cortarHoja(texto) : texto
+  }
   if (Number(a.size ?? 0) > LIMITES.bytes) throw new Error(`ocupa más de ${LIMITES.bytes / 1e6} MB`)
   const r = await pedir(`/${a.id}?alt=media&supportsAllDrives=true`)
-  const datos = new Uint8Array(await r.arrayBuffer())
-  return a.mimeType === 'application/pdf' || /\.pdf$/i.test(a.name) ? textoDePdf(datos) : descifrar(datos)
+  return textoDeArchivo(a.name, new Uint8Array(await r.arrayBuffer()), a.mimeType)
 }
 
 /** Los archivos de una carpeta y sus subcarpetas, con su ruta como nombre. No sigue los accesos directos, que pueden llevar fuera. */
-async function listar(raiz: string): Promise<Archivo[]> {
+async function listar(raiz: string, omitidos: Omitidos): Promise<Archivo[]> {
   const archivos: Archivo[] = []
   const carpetas = [{ id: raiz, ruta: '' }]
   const vistas = new Set([raiz])
@@ -53,6 +55,7 @@ async function listar(raiz: string): Promise<Archivo[]> {
         if (a.mimeType === CARPETA) {
           if (!vistas.has(a.id) && !a.name.startsWith('.')) { vistas.add(a.id); carpetas.push({ id: a.id, ruta: `${c.ruta}${a.name}/` }) }
         } else if (seLee(a)) archivos.push({ ...a, name: c.ruta + a.name })
+        else omitir(omitidos, a.name, claseDe(a))
       }
       pagina = datos.nextPageToken
     } while (pagina)
@@ -64,10 +67,11 @@ async function listar(raiz: string): Promise<Archivo[]> {
 export async function leerDrive(id: string, previos: Record<string, EnDrive | undefined>): Promise<Record<string, EnDrive>> {
   const raiz = (await (await pedir(`/${id}?fields=${CAMPOS}&supportsAllDrives=true`)).json()) as Archivo
   const esCarpeta = raiz.mimeType === CARPETA
-  if (!esCarpeta && !seLee(raiz)) throw new Error(`«${raiz.name}» no es un documento que se pueda leer. Se admiten carpetas, documentos, hojas y presentaciones de Google, PDF, Markdown y textos.`)
+  if (!esCarpeta && !seLee(raiz)) throw new Error(`«${raiz.name}» no es un documento que se pueda leer. Se admiten carpetas, documentos, hojas y presentaciones de Google, ${FORMATOS}.`)
   const leidos: Record<string, EnDrive> = {}
+  const omitidos: Omitidos = new Map()
   let total = 0
-  for (const a of esCarpeta ? await listar(id) : [raiz]) {
+  for (const a of esCarpeta ? await listar(id, omitidos) : [raiz]) {
     const previo = previos[a.id]
     let texto: string
     try {
@@ -84,8 +88,10 @@ export async function leerDrive(id: string, previos: Record<string, EnDrive | un
       avisar(`la carpeta de Drive tiene demasiado texto: solo se usan los primeros ${Object.keys(leidos).length} documentos. Elige una más pequeña.`)
       break
     }
+    avisarSiCortada(a.name, texto)
     if (!texto.trim()) avisar(`«${a.name}» no tiene texto que leer. Si es un PDF escaneado, pásale antes un OCR.`)
     leidos[a.id] = { nombre: a.name, modificado: a.modifiedTime, texto }
   }
+  avisarOmitidos(omitidos, `la carpeta de Drive «${raiz.name}»`)
   return leidos
 }
