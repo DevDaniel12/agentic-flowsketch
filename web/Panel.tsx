@@ -1,6 +1,6 @@
-import { useId, useRef, useState, type Dispatch } from 'react'
-import { camposVisibles, salidasDe, TIPOS, type Campo, type Flujo, type Nodo, type Valor } from '../shared/flujo.ts'
-import { borrar, configurar, nombreMalo, type Accion, type Editor } from './estado.ts'
+import { useEffect, useId, useRef, useState, type ClipboardEvent, type Dispatch } from 'react'
+import { camposVisibles, LADOS, MAX_RUTAS, salidasDe, TIPOS, type Campo, type Conexion, type Flujo, type Lado, type Nodo, type Salida, type Valor } from '../shared/flujo.ts'
+import { borrar, cambiarSalida, configurar, idConexion, nombreMalo, ponerCampo, ponerLista, salidasLibres, unir, type Accion, type Editor, type Elemento } from './estado.ts'
 import { Icono } from './iconos.tsx'
 
 type Props = { editor: Editor; enviar: Dispatch<Accion>; ia: string | null | undefined | false }
@@ -11,17 +11,7 @@ export function Panel({ editor: { flujo, seleccion }, enviar, ia }: Props) {
   const eliminar = (texto: string) => <button type="button" className="peligro" onClick={() => enviar({ tipo: 'cambiar', cambio: (f) => borrar(f, seleccion) })}>{texto}</button>
 
   if (nodo) return <aside className="panel nokey" aria-label="Configurar el nodo"><FormularioNodo key={nodo.id} nodo={nodo} flujo={flujo} enviar={enviar} ia={ia} />{eliminar('Borrar nodo')}</aside>
-  if (conexion) {
-    const desde = flujo.nodos.find((n) => n.id === conexion.desde)!
-    const salida = salidasDe(desde).find(([s]) => s === conexion.salida)?.[1]
-    return (
-      <aside className="panel nokey" aria-label="Conexión">
-        <h2>Conexión</h2>
-        <p>De <strong>{desde.nombre}</strong>{salida && <> (salida «{salida}»)</>} a <strong>{flujo.nodos.find((n) => n.id === conexion.hasta)?.nombre}</strong>.</p>
-        {eliminar('Borrar conexión')}
-      </aside>
-    )
-  }
+  if (conexion) return <aside className="panel nokey" aria-label="Conexión"><FormularioConexion conexion={conexion} flujo={flujo} enviar={enviar} />{eliminar('Borrar conexión')}</aside>
   if (seleccion.length) return <aside className="panel nokey" aria-label="Selección"><h2>{seleccion.length} elementos elegidos</h2>{eliminar('Borrar los elegidos')}</aside>
   return (
     <aside className="panel nokey" aria-label="Ajustes del flujo">
@@ -37,25 +27,93 @@ export function Panel({ editor: { flujo, seleccion }, enviar, ia }: Props) {
       <h3>Cómo se usa</h3>
       <ul>
         <li>Pulsa un nodo para configurarlo.</li>
-        <li>Une dos nodos arrastrando desde el punto de su derecha.</li>
+        <li>Une dos nodos arrastrando desde un punto de cualquiera de sus lados hasta un punto del otro.</li>
+        <li>Pulsa una línea para ver sus opciones. Arrastra un extremo para llevarla a otro lado o nodo.</li>
         <li>Borra lo elegido con la tecla Suprimir.</li>
       </ul>
     </aside>
   )
 }
 
+const NOMBRE_LADO: Record<Lado, string> = { arriba: 'Arriba', derecha: 'Derecha', abajo: 'Abajo', izquierda: 'Izquierda' }
+
+function FormularioConexion({ conexion: c, flujo, enviar }: { conexion: Conexion; flujo: Flujo; enviar: Dispatch<Accion> }) {
+  const id = useId()
+  const desde = flujo.nodos.find((n) => n.id === c.desde)!
+  const salidas = salidasDe(desde)
+  const lado = (clave: 'ladoDesde' | 'ladoHasta', etiqueta: string, defecto: Lado) => (
+    <div className="campo">
+      <label htmlFor={`${id}-${clave}`}>{etiqueta}</label>
+      <select id={`${id}-${clave}`} value={c[clave] ?? defecto}
+        onChange={(ev) => { const valor = ev.target.value as Lado; enviar({ tipo: 'cambiar', cambio: (f) => ({ ...f, conexiones: f.conexiones.map((x) => (x.id === c.id ? { ...x, [clave]: valor } : x)) }) }) }}>
+        {LADOS.map((l) => <option key={l} value={l}>{NOMBRE_LADO[l]}</option>)}
+      </select>
+    </div>
+  )
+  return (
+    <>
+      <h2>Conexión</h2>
+      <p>De <strong>{desde.nombre}</strong> a <strong>{flujo.nodos.find((n) => n.id === c.hasta)?.nombre}</strong>.</p>
+      {salidas.length > 1 && (
+        <div className="campo">
+          <label htmlFor={`${id}-salida`}>Salida</label>
+          <select id={`${id}-salida`} value={c.salida} aria-describedby={`${id}-ayuda`}
+            onChange={(ev) => { const salida = ev.target.value as Salida; enviar({ tipo: 'cambiar', cambio: (f) => cambiarSalida(f, c.id, salida), seleccion: [idConexion(c.desde, salida, c.hasta)] }) }}>
+            {salidas.map(([s, texto]) => <option key={s} value={s}>{texto}{s !== c.salida && flujo.conexiones.some((x) => x.desde === c.desde && x.salida === s) ? ' (en uso)' : ''}</option>)}
+          </select>
+          <small id={`${id}-ayuda`}>Si eliges una en uso, las dos líneas se intercambian.</small>
+        </div>
+      )}
+      {lado('ladoDesde', 'Sale por', 'derecha')}
+      {lado('ladoHasta', 'Entra por', 'izquierda')}
+    </>
+  )
+}
+
+/** Conecta el nodo con otro sin usar el ratón. */
+function Conectar({ nodo, flujo, enviar }: { nodo: Nodo; flujo: Flujo; enviar: Dispatch<Accion> }) {
+  const id = useId()
+  const [salida, setSalida] = useState<Salida>()
+  const [destino, setDestino] = useState('')
+  const [hecho, setHecho] = useState('')
+  const libres = salidasLibres(flujo, nodo)
+  const elegida = libres.some(([s]) => s === salida) ? salida! : libres[0]?.[0]
+  const destinos = flujo.nodos.filter((n) => n.id !== nodo.id && TIPOS[n.tipo].entrada && !flujo.conexiones.some((c) => c.id === idConexion(nodo.id, elegida ?? 'salida', n.id)))
+  const valido = destinos.some((n) => n.id === destino) ? destino : ''
+  return (
+    <div className="campo aparte" role="group" aria-labelledby={`${id}-titulo`}>
+      <span className="titulo" id={`${id}-titulo`}>Conectar con otro nodo</span>
+      {!elegida ? <small>Todas las salidas están conectadas. Elige una línea para cambiarla.</small> : (
+        <>
+          {libres[0]![1] && <><label htmlFor={`${id}-salida`}>Salida</label><select id={`${id}-salida`} value={elegida} onChange={(ev) => setSalida(ev.target.value as Salida)}>{libres.map(([s, texto]) => <option key={s} value={s}>{texto}</option>)}</select></>}
+          <label htmlFor={`${id}-destino`}>Destino</label>
+          <select id={`${id}-destino`} value={valido} onChange={(ev) => { setDestino(ev.target.value); setHecho('') }}><option value="">Elige un nodo</option>{destinos.map((n) => <option key={n.id} value={n.id}>{n.nombre || 'Sin nombre'}</option>)}</select>
+          <button type="button" disabled={!valido} onClick={() => {
+            enviar({ tipo: 'cambiar', cambio: (f) => unir(f, { desde: nodo.id, salida: elegida, hasta: valido }) })
+            setHecho(`Conectado con «${destinos.find((n) => n.id === valido)?.nombre}».`)
+            setDestino('')
+          }}>Conectar</button>
+        </>
+      )}
+      <small role="status">{hecho}</small>
+    </div>
+  )
+}
+
 function FormularioNodo({ nodo, flujo, enviar, ia }: { nodo: Nodo; flujo: Flujo; enviar: Dispatch<Accion>; ia: Props['ia'] }) {
   const id = useId()
   const def = TIPOS[nodo.tipo]
-  const poner = (clave: string, valor: Valor) => enviar({ tipo: 'cambiar', cambio: (f) => configurar(f, nodo.id, (n) => ({ config: { ...n.config, [clave]: valor } })) })
-  const datos: [string, string][] = [['entrada', 'Lo que escribió la persona'], ['anterior', 'Resultado del paso anterior'],
-    ...(flujo.conexiones.some((c) => c.hasta === nodo.id && flujo.nodos.some((n) => n.id === c.desde && n.tipo === 'orquestador')) ? [['tarea', 'Tarea que le toca'] as [string, string]] : []),
+  const deOrquestador = flujo.conexiones.some((c) => c.hasta === nodo.id && flujo.nodos.some((n) => n.id === c.desde && n.tipo === 'orquestador'))
+  const datos: [string, string][] = [...(deOrquestador ? [['tarea', 'Tarea que le toca'] as [string, string]] : []), ['entrada', 'Lo que escribió la persona'], ['anterior', 'Resultado del paso anterior'],
     ...flujo.nodos.filter((n) => n.id !== nodo.id && n.tipo !== 'fin' && n.tipo !== 'inicio' && n.nombre.trim()).map((n): [string, string] => [n.nombre.trim(), n.nombre])]
   return (
     <>
       <header><Icono tipo={nodo.tipo} /><div><h2>{def.etiqueta}</h2><p>{def.resumen}</p></div></header>
       <CampoNombre nodo={nodo} nodos={flujo.nodos} enviar={enviar} />
-      {camposVisibles(nodo).map((c) => <CampoNodo key={c.clave} campo={c} valor={nodo.config[c.clave] ?? c.defecto} poner={(v) => poner(c.clave, v)} datos={datos} />)}
+      {camposVisibles(nodo).map((c) => c.tipo === 'lista'
+        ? <CampoLista key={c.clave} campo={c} rutas={nodo.tipo === 'rutas'} valor={String(nodo.config[c.clave])} poner={(elementos) => enviar({ tipo: 'cambiar', cambio: (f) => ponerLista(f, nodo.id, c.clave, elementos) })} />
+        : <CampoNodo key={c.clave} campo={c} valor={nodo.config[c.clave] ?? c.defecto} poner={(v) => enviar({ tipo: 'cambiar', cambio: (f) => ponerCampo(f, nodo.id, c.clave, v) })} datos={datos} />)}
+      {nodo.tipo !== 'fin' && <Conectar nodo={nodo} flujo={flujo} enviar={enviar} />}
       {def.admiteNotas && (
         <div className="campo aparte">
           <label htmlFor={`${id}-notas`}>Instrucciones para la IA <em>opcional</em></label>
@@ -106,8 +164,8 @@ function CampoNodo({ campo: c, valor, poner, datos }: { campo: Campo; valor: Val
     <div className="campo">
       <label htmlFor={id}>{c.etiqueta} {c.opcional && <em>opcional</em>}</label>
       {c.tipo === 'opcion' && <select {...comun} value={valor} onChange={(ev) => poner(ev.target.value)}>{c.opciones?.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>}
-      {c.tipo === 'texto' && <input {...comun} value={valor} maxLength={20_000} autoComplete="off" onChange={(ev) => poner(ev.target.value)} />}
-      {(c.tipo === 'parrafo' || c.tipo === 'lista') && <textarea {...comun} ref={area} rows={4} value={valor} maxLength={20_000} onChange={(ev) => poner(ev.target.value)} />}
+      {c.tipo === 'texto' && <input {...comun} value={valor} placeholder={c.clave === 'modelo' ? 'Escribe el identificador' : undefined} maxLength={20_000} autoComplete="off" onChange={(ev) => poner(ev.target.value)} />}
+      {c.tipo === 'parrafo' && <textarea {...comun} ref={area} rows={4} value={valor} maxLength={20_000} onChange={(ev) => poner(ev.target.value)} />}
       {c.tipo === 'numero' && <input {...comun} type="number" min={c.min} max={c.max} value={borrador ?? valor} aria-invalid={malo}
         onChange={(ev) => { setBorrador(ev.target.value); if (valido(ev.target.value)) poner(Number(ev.target.value)) }} onBlur={() => setBorrador(undefined)} />}
       {malo && <small className="error" role="alert">Escribe un número entero entre {c.min} y {c.max}. Se conserva {valor}.</small>}
@@ -118,6 +176,70 @@ function CampoNodo({ campo: c, valor, poner, datos }: { campo: Campo; valor: Val
           {datos.map(([dato, texto]) => <button key={dato} type="button" title={`{{${dato}}}`} onClick={() => insertar(dato)}>{texto}</button>)}
         </div>
       )}
+    </div>
+  )
+}
+
+/** Al copiar una ruta, Windows la pone entre comillas. */
+const sinComillas = (t: string) => t.replace(/^\s*"([^"]*)"\s*$/, '$1')
+
+function CampoLista({ campo: c, rutas, valor, poner }: { campo: Campo; rutas: boolean; valor: string; poner: (e: Elemento[]) => void }) {
+  const id = useId()
+  const grupo = useRef<HTMLDivElement>(null)
+  // Una fila en blanco no entra en el flujo. `antes` es el camino que se está volviendo a escribir: conserva su nombre y su conexión.
+  const [blanco, setBlanco] = useState<{ fila: number; antes?: number }>()
+  const [enfocar, setEnfocar] = useState<number>()
+  const guardados = valor.split('\n').filter((t) => t.trim())
+  const filas: Elemento[] = guardados.map((texto, antes) => ({ texto, antes }))
+  if (blanco) filas.splice(blanco.fila, blanco.antes === undefined ? 0 : 1, { texto: '', antes: blanco.antes })
+  if (!filas.length) filas.push({ texto: '' })
+  const guardar = (nuevas: Elemento[]) => poner(nuevas.map((f) => (f.texto.trim() || f.antes === undefined ? f : { ...f, texto: guardados[f.antes]! })).filter((f) => f.texto.trim()))
+  const limpiar = (t: string) => (rutas ? t : sinComillas(t))
+
+  const escribir = (i: number, texto: string) => {
+    const { antes } = filas[i]!
+    if (texto.trim()) {
+      if (blanco?.fila === i) setBlanco(undefined)
+      guardar(filas.map((f, j) => (j === i ? { antes, texto: limpiar(texto) } : f)))
+    } else if (rutas && antes !== undefined) setBlanco({ fila: i, antes })
+    else { setBlanco({ fila: i }); guardar(filas.filter((_, j) => j !== i)) }
+  }
+  const pegar = (i: number, ev: ClipboardEvent) => {
+    const textos = ev.clipboardData.getData('text').split(/\r?\n/).map((t) => limpiar(t).trim()).filter(Boolean)
+    if (textos.length < 2) return
+    ev.preventDefault()
+    setBlanco(undefined)
+    const nuevas = [...filas.slice(0, i), ...(filas[i]!.texto.trim() ? [filas[i]!] : []), ...textos.map((texto) => ({ texto })), ...filas.slice(i + 1)]
+    guardar(rutas ? nuevas.slice(0, MAX_RUTAS) : nuevas)
+  }
+  const cambiar = (nuevas: Elemento[], foco: number) => { setBlanco(undefined); guardar(nuevas); setEnfocar(foco) }
+  const mover = (i: number, j: number) => { const n = [...filas]; [n[i], n[j]] = [n[j]!, n[i]!]; cambiar(n, j) }
+  useEffect(() => {
+    if (enfocar === undefined) return
+    grupo.current?.querySelectorAll('input')[enfocar]?.focus()
+    setEnfocar(undefined)
+  }, [enfocar])
+
+  const lleno = rutas && filas.length >= MAX_RUTAS
+  return (
+    <div className="campo" role="group" aria-labelledby={id} aria-describedby={`${id}-ayuda`} ref={grupo}>
+      <span className="titulo" id={id}>{c.etiqueta}</span>
+      {filas.map((f, i) => (
+        <div className="elemento" key={i}>
+          <input aria-label={`${c.etiqueta}, ${i + 1}`} value={f.texto} maxLength={rutas ? 60 : 2000} autoComplete="off" spellCheck={rutas}
+            placeholder={f.antes !== undefined ? guardados[f.antes] : rutas ? 'Nombre del camino' : 'Pega la ruta de una carpeta o un enlace'}
+            onChange={(ev) => escribir(i, ev.target.value)} onPaste={(ev) => pegar(i, ev)} onBlur={() => { if (blanco?.antes !== undefined) setBlanco(undefined) }} />
+          {rutas && <button type="button" aria-label={`Subir ${f.texto}`} title="Subir" disabled={i === 0} onClick={() => mover(i, i - 1)}>↑</button>}
+          {rutas && <button type="button" aria-label={`Bajar ${f.texto}`} title="Bajar" disabled={i === filas.length - 1} onClick={() => mover(i, i + 1)}>↓</button>}
+          {(rutas || filas.length > 1 || f.texto) && <button type="button" aria-label={`Quitar ${f.texto || 'la fila vacía'}`} title="Quitar" disabled={rutas && filas.length <= 2} onClick={() => cambiar(filas.filter((_, j) => j !== i), Math.max(0, i - 1))}>×</button>}
+        </div>
+      ))}
+      <button type="button" className="anadir" disabled={lleno} onClick={() => {
+        const libre = filas.findIndex((f) => !f.texto && f.antes === undefined)
+        if (libre < 0) setBlanco({ fila: filas.length })
+        setEnfocar(libre < 0 ? filas.length : libre)
+      }}>{rutas ? 'Añadir camino' : 'Añadir otra carpeta o enlace'}</button>
+      <small id={`${id}-ayuda`}>{c.ayuda}</small>
     </div>
   )
 }

@@ -12,7 +12,7 @@ function useAbierto() {
   return abierto
 }
 
-function Dialogo({ titulo, cerrar, children }: { titulo: string; cerrar: () => void; children: ReactNode }) {
+function Dialogo({ titulo, cerrar, ancho, children }: { titulo: string; cerrar: () => void; ancho?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   const vivo = useRef(true)
   const cabeza = useRef<HTMLHeadingElement>(null)
@@ -26,7 +26,7 @@ function Dialogo({ titulo, cerrar, children }: { titulo: string; cerrar: () => v
   // El mismo diálogo cambia de paso: el foco va al título nuevo para que se lea.
   useEffect(() => { if (leido.current !== titulo) { leido.current = titulo; cabeza.current?.focus() } }, [titulo])
   return (
-    <dialog ref={ref} aria-labelledby="titulo-dialogo" onClose={() => { if (vivo.current) cerrar() }}>
+    <dialog ref={ref} className={ancho ? 'ancho' : undefined} aria-labelledby="titulo-dialogo" onClose={() => { if (vivo.current) cerrar() }}>
       <header><h2 id="titulo-dialogo" ref={cabeza} tabIndex={-1}>{titulo}</h2><button type="button" className="cerrar" aria-label="Cerrar" onClick={cerrar}>×</button></header>
       {children}
     </dialog>
@@ -45,7 +45,7 @@ export function DialogoAbrir({ elegir, cerrar }: { elegir: (f: Flujo, enDisco: b
     try { const f = await abrirFlujo(archivo); if (abierto.current) elegir(f, true) } catch (e) { setError(mensajeDe(e)); setAbriendo(false) }
   }
   return (
-    <Dialogo titulo="¿Con qué flujo quieres trabajar?" cerrar={cerrar}>
+    <Dialogo titulo="¿Con qué flujo quieres trabajar?" cerrar={cerrar} ancho>
       {error && <p className="aviso-error" role="alert">{error}</p>}
       <h3>Empieza uno nuevo</h3>
       <div className="tarjetas">

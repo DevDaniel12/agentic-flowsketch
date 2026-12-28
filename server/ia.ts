@@ -374,7 +374,7 @@ function interpretar(d: unknown, actual: Flujo, peticion: string): { flujo: Fluj
   })
 
   const leido = leerFlujo({ version: 1, id: actual.id, langsmith: actual.langsmith, nombre: d.nombre, nodos, conexiones })
-  const flujo = colocar(leido, new Set(leido.nodos.filter((n) => !previos.has(n.id)).map((n) => n.id)))
+  const flujo = leerFlujo(colocar(leido, new Set(leido.nodos.filter((n) => !previos.has(n.id)).map((n) => n.id))))
 
   // Lo que solo la persona puede dar no es un fallo de la IA: se revisa el resto como si ya estuviera.
   const pendientes = Array.isArray(d.pendientes) ? d.pendientes.filter(esObjeto) : []

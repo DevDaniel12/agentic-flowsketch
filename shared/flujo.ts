@@ -215,7 +215,8 @@ export function leerFlujo(dato: unknown): Flujo {
         config[c.clave] = t
       }
     }
-    const pos = (p: unknown) => (typeof p === 'number' && Number.isFinite(p) ? Math.round(p) : 0)
+    // Más lejos no se puede dibujar: las cuentas de las líneas perderían precisión.
+    const pos = (p: unknown) => (typeof p === 'number' && Number.isFinite(p) ? Math.max(-1e6, Math.min(1e6, Math.round(p))) : 0)
     return {
       id, tipo, config, x: pos(n.x), y: pos(n.y),
       nombre: texto(n.nombre, 'El nombre de un nodo', 60).trim(),

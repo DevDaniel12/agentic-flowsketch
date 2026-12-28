@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EJEMPLOS } from '../shared/ejemplos.ts'
-import { configInicial, leerFlujo, type Flujo } from '../shared/flujo.ts'
-import { abrir, conectar, configurar, hayCambios, nodoNuevo, nombreMalo, reducir } from '../web/estado.ts'
+import { configInicial, LADOS, leerFlujo, type Flujo } from '../shared/flujo.ts'
+import { abrir, cambiarSalida, configurar, hayCambios, nodoNuevo, nombreMalo, ponerCampo, ponerLista, reducir, type Editor } from '../web/estado.ts'
 
 const base = (): Flujo => leerFlujo({
   id: 'prueba', nombre: 'Prueba', langsmith: false,
@@ -73,17 +73,67 @@ test('un nodo nuevo no repite un nombre que solo cambia en las mayúsculas', () 
 test('una salida sin nombre va a varios nodos y un camino a uno solo; al quitar un camino se va su conexión', () => {
   let f = base()
   f.nodos.push({ id: 'r', tipo: 'rutas', nombre: 'Elegir', x: 0, y: 0, config: configInicial('rutas'), notas: '' })
-  const une = (source: string, sourceHandle: string, target: string) => { f = conectar(f, { source, sourceHandle, target, targetHandle: null }) }
-  une('inicio', 'salida', 'a')
-  une('inicio', 'salida', 'r')
-  une('r', 'ruta_1', 'a')
-  une('r', 'ruta_3', 'a')
-  une('r', 'ruta_3', 'b')
-  une('r', 'ruta_4', 'b')
-  assert.deepEqual(f.conexiones.map((c) => c.id), ['inicio-salida-a', 'inicio-salida-r', 'r-ruta_1-a', 'r-ruta_3-b'])
-  f = configurar(f, 'r', (n) => ({ config: { ...n.config, rutas: 'Ventas\nSoporte' } }))
-  assert.deepEqual(f.conexiones.map((c) => c.id), ['inicio-salida-a', 'inicio-salida-r', 'r-ruta_1-a'])
+  let e = abrir(f, true)
+  const une = (source: string, target: string) => { e = arrastrar(e, source, 'derecha', target, 'izquierda') }
+  une('inicio', 'a')
+  une('inicio', 'r')
+  une('r', 'a')
+  une('r', 'a')
+  une('r', 'b')
+  assert.equal(e.aviso, undefined)
+  une('r', 'b')
+  assert.match(e.aviso!, /Todas las salidas de «Elegir» ya están conectadas\. Añade otro camino/)
+  assert.deepEqual(e.flujo.conexiones.map((c) => c.id), ['inicio-salida-a', 'inicio-salida-r', 'r-ruta_1-a', 'r-ruta_2-a', 'r-ruta_3-b'])
+  assert.equal(reducir(e, { tipo: 'cerrarAviso' }).aviso, undefined)
+  f = configurar(e.flujo, 'r', (n) => ({ config: { ...n.config, rutas: 'Ventas\nSoporte' } }))
+  assert.deepEqual(f.conexiones.map((c) => c.id), ['inicio-salida-a', 'inicio-salida-r', 'r-ruta_1-a', 'r-ruta_2-a'])
   leerFlujo(f)
+})
+
+const arrastrar = (e: Editor, source: string, sourceHandle: string, target: string, targetHandle: string, id?: string) =>
+  reducir(e, { tipo: 'conectar', conexion: { source, sourceHandle, target, targetHandle }, id })
+
+test('cualquier lado se une con cualquier otro, y se conserva al guardar y abrir', () => {
+  for (const de of LADOS) for (const a of LADOS) {
+    const e = arrastrar(abrir(base(), true), 'a', de, 'b', a)
+    assert.deepEqual(leerFlujo(JSON.parse(JSON.stringify(e.flujo))).conexiones, [{ id: 'a-salida-b', desde: 'a', salida: 'salida', hasta: 'b', ladoDesde: de, ladoHasta: a }])
+  }
+  // Repetir una conexión solo cambia sus lados. Al Inicio y a uno mismo no se llega.
+  let e = arrastrar(arrastrar(abrir(base(), true), 'a', 'abajo', 'b', 'arriba'), 'a', 'derecha', 'b', 'abajo')
+  assert.deepEqual(e.flujo.conexiones.map((c) => [c.ladoDesde, c.ladoHasta]), [['derecha', 'abajo']])
+  for (const destino of ['inicio', 'a']) assert.equal(arrastrar(e, 'a', 'arriba', destino, 'arriba').flujo, e.flujo)
+  // Llevar un extremo a otro nodo cambia el id y la conexión sigue elegida.
+  e = arrastrar({ ...e, seleccion: ['a-salida-b'] }, 'inicio', 'abajo', 'b', 'abajo', 'a-salida-b')
+  assert.deepEqual([e.flujo.conexiones.map((c) => c.id), e.seleccion], [['inicio-salida-b'], ['inicio-salida-b']])
+  e = arrastrar(e, 'inicio', 'derecha', 'a', 'arriba')
+  const igual = arrastrar(e, 'inicio', 'derecha', 'b', 'arriba', 'inicio-salida-a')
+  assert.equal(igual.flujo, e.flujo)
+  assert.match(igual.aviso!, /ya están conectados/)
+})
+
+test('en Rutas, cada conexión sigue a su camino al ordenarlos, quitarlos o cambiarles el nombre', () => {
+  const f = base()
+  f.nodos.push({ id: 'r', tipo: 'rutas', nombre: 'Elegir', x: 0, y: 0, config: { ...configInicial('rutas'), rutas: 'Uno\nDos\nTres' }, notas: '' })
+  const une = (salida: `ruta_${number}`, hasta: string) => ({ id: `r-${salida}-${hasta}`, desde: 'r', salida, hasta })
+  f.conexiones = [une('ruta_1', 'a'), une('ruta_2', 'b'), une('ruta_3', 'a')]
+  const tras = (...e: [string, number?][]) => {
+    const s = leerFlujo(ponerLista(f, 'r', 'rutas', e.map(([texto, antes]) => ({ texto, antes }))))
+    const rutas = String(s.nodos.at(-1)!.config.rutas).split('\n')
+    return Object.fromEntries(s.conexiones.map((c) => [rutas[Number(c.salida.slice(5)) - 1], c.hasta]))
+  }
+  assert.deepEqual(tras(['Dos', 1], ['Tres', 2]), { Dos: 'b', Tres: 'a' })
+  assert.deepEqual(tras(['Tres', 2], ['Dos', 1], ['Uno', 0]), { Tres: 'a', Dos: 'b', Uno: 'a' })
+  assert.deepEqual(tras(['Nuevo'], ['Uno', 0], ['Otro', 1], ['Tres', 2]), { Uno: 'a', Otro: 'b', Tres: 'a' })
+  // Elegir una salida en uso las intercambia.
+  assert.deepEqual(cambiarSalida(f, 'r-ruta_1-a', 'ruta_2').conexiones.map((c) => c.id), ['r-ruta_2-a', 'r-ruta_1-b', 'r-ruta_3-a'])
+})
+
+test('al cambiar de proveedor no se queda el modelo de otro', () => {
+  const f = base()
+  f.nodos.push({ id: 'm', tipo: 'modelo', nombre: 'M', x: 0, y: 0, config: configInicial('modelo'), notas: '' })
+  const con = (p: string, g = f) => ponerCampo(g, 'm', 'proveedor', p)
+  assert.equal(con('openai').nodos.at(-1)!.config.modelo, '')
+  assert.equal(con('anthropic', con('openai')).nodos.at(-1)!.config.modelo, configInicial('modelo').modelo)
 })
 
 test('«Tarea» no sirve como nombre', () => {
