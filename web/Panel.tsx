@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type Dispatch } from 'react'
-import { camposVisibles, LADOS, MAX_RUTAS, salidasDe, TIPOS, type Campo, type Conexion, type Flujo, type Lado, type Nodo, type Problema, type Salida, type Valor } from '../shared/flujo.ts'
-import { borrar, cambiarSalida, configurar, idConexion, nombreMalo, ponerCampo, ponerLista, salidasLibres, unir, type Accion, type Editor, type Elemento } from './estado.ts'
+import { camposVisibles, LADOS, MAX_RUTAS, salidasDe, TIPOS, usaIA, type Campo, type Conexion, type Flujo, type Lado, type Nodo, type Problema, type Salida, type Valor } from '../shared/flujo.ts'
+import { borrar, cambiarSalida, configurar, idConexion, nombreMalo, ponerCampo, ponerLista, salidasLibres, unir, usarProveedor, type Accion, type Editor, type Elemento } from './estado.ts'
 import { Icono } from './iconos.tsx'
 
 type Props = { editor: Editor; enviar: Dispatch<Accion>; ia: string | null | undefined | false; problemas: Problema[] }
@@ -35,6 +35,12 @@ export function Panel({ editor: { flujo, seleccion }, enviar, ia, problemas }: P
       {ia ? <p>Conectada: <strong>{ia}</strong>.</p> : ia === null
         ? <p>No hay ninguna conectada. Puedes dibujar, guardar y crear el código igual. Solo hace falta para «Dibujar con IA».</p>
         : <p>{ia === false ? 'No se pudo comprobar si hay una conectada. Guarda el flujo y recarga la página para intentarlo otra vez.' : 'Comprobando…'}</p>}
+      {flujo.nodos.some((n) => usaIA(n) && n.config.proveedor !== 'claude-code') && (
+        <div className="campo">
+          <small>Algunos nodos necesitan una clave de pago. Con Claude Code usan tu suscripción.</small>
+          <button type="button" onClick={() => enviar({ tipo: 'cambiar', cambio: (f) => usarProveedor(f, 'claude-code') })}>Usar mi suscripción en todos los nodos</button>
+        </div>
+      )}
       <h3>Cómo se usa</h3>
       <ul>
         <li>Pulsa un nodo para configurarlo.</li>

@@ -8,9 +8,9 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { crearProyecto, RAIZ } from '../server/codigo.ts'
-import { EJEMPLOS } from '../shared/ejemplos.ts'
 import type { Flujo } from '../shared/flujo.ts'
 import { textoDeHtml } from '../template/src/lib/html.ts'
+import { EJEMPLOS } from './con-clave.ts'
 
 type Bloque = { type: 'text'; text: string } | { type: 'tool_use'; id: string; name: string; input: unknown }
 type Nota = { url?: string; metodo?: string; cuerpo?: string; modelo?: { messages: unknown[]; system?: unknown; tools?: { name: string }[] } }

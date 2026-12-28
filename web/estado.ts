@@ -1,6 +1,6 @@
 // El estado del editor, en un solo sitio. Todo cambio del flujo pasa por `conFlujo`.
 import type { Connection, Edge, EdgeChangeset, Node, NodeChangeset } from '@xyflow/react'
-import { admiteVarias, configInicial, MAX_RUTAS, REFERENCIA, revisarFlujo, salidasDe, TIPOS, type Conexion, type Flujo, type Lado, type Nodo, type Problema, type Salida, type Tipo, type Valor } from '../shared/flujo.ts'
+import { admiteVarias, configInicial, usaIA, MAX_RUTAS, REFERENCIA, revisarFlujo, salidasDe, TIPOS, type Conexion, type Flujo, type Lado, type Nodo, type Problema, type Salida, type Tipo, type Valor } from '../shared/flujo.ts'
 
 export type NodoVista = Node<Nodo, 'nodo'>
 type Punto = { x: number; y: number }
@@ -243,11 +243,15 @@ export function ponerCampo(f: Flujo, id: string, clave: string, valor: Valor): F
     // El modelo de un proveedor no existe en otro.
     if (clave === 'proveedor') {
       const defecto = configInicial(n.tipo)
-      config.modelo = valor === defecto.proveedor ? defecto.modelo! : ''
+      config.modelo = valor === 'anthropic' || valor === defecto.proveedor ? defecto.modelo! : ''
     }
     return { config }
   })
 }
+
+/** Pone el mismo proveedor en todos los nodos que usan IA. */
+export const usarProveedor = (f: Flujo, proveedor: string): Flujo =>
+  f.nodos.filter((n) => usaIA(n) && n.config.proveedor !== proveedor).reduce((g, n) => ponerCampo(g, n.id, 'proveedor', proveedor), f)
 
 /** Una línea de una lista y la posición que tenía, si ya estaba. */
 export type Elemento = { texto: string; antes?: number }

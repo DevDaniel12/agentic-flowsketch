@@ -24,6 +24,7 @@ La persona dibuja un flujo con nodos y FlowSketch crea un proyecto LangGraph en 
 - El dibujo manda. Si alguien editó a mano el código creado, se avisa y se guarda una copia antes de reemplazarlo.
 - En los flujos creados, enviar, modificar y borrar en Gmail o Drive, y pulsar y escribir en páginas web, siempre piden aprobación.
 - Dibujar, guardar y crear el código funciona sin una IA conectada.
+- Los flujos creados usan por defecto el Claude Code del equipo, con la suscripción de quien lo usa y sin clave. Es para uso personal: para dar servicio a otras personas hay que elegir un proveedor con clave (Anthropic, OpenAI o Google).
 - Con una IA conectada, la persona puede describir el flujo o un cambio con sus palabras.
 - Todo cambio en el dibujo se puede deshacer y rehacer hasta abrir otro flujo. Un flujo incompleto no crea código: dice qué falta y en qué nodo.
 - LangSmith es opcional y viene apagado.

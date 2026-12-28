@@ -11,9 +11,9 @@ import { pathToFileURL } from 'node:url'
 import { Annotation, Command, INTERRUPT, MemorySaver, START, StateGraph } from '@langchain/langgraph'
 import { MCPAdapter } from '@langchain/mcp-adapters'
 import { crearProyecto, RAIZ } from '../server/codigo.ts'
-import { EJEMPLOS } from '../shared/ejemplos.ts'
 import { direccionPermitida } from '../template/src/lib/direcciones.ts'
 import { cerrarNavegador, navegador } from '../template/src/lib/navegador.ts'
+import { EJEMPLOS } from './con-clave.ts'
 
 const PUBLICA = '93.184.215.14'
 const NOMBRES: Record<string, string[]> = { 'sitio.test': [PUBLICA], 'otro.test': [PUBLICA], 'seis.test': ['2606:2800:21f::1'], 'interno.test': ['192.168.1.1'], 'mixto.test': [PUBLICA, '10.0.0.1'], 'seis-local.test': ['fd00::1'], 'mapeada.test': ['::ffff:127.0.0.1'],

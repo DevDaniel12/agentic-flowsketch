@@ -15,10 +15,10 @@ import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import zlib from 'node:zlib'
 import { crearProyecto, RAIZ } from '../server/codigo.ts'
-import { EJEMPLOS } from '../shared/ejemplos.ts'
 import { buscarPorPalabras, descifrar } from '../template/src/lib/documentos.ts'
 import { textoDeHtml } from '../template/src/lib/html.ts'
 import { LIMITES_OFFICE, textoDeOffice } from '../template/src/lib/office.ts'
+import { EJEMPLOS } from './con-clave.ts'
 
 type Modulo = typeof import('../template/src/lib/documentos.ts')
 

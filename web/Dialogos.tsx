@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { EJEMPLOS, vacio } from '../shared/ejemplos.ts'
-import type { Flujo, Problema } from '../shared/flujo.ts'
+import { usaIA, type Flujo, type Problema } from '../shared/flujo.ts'
 import { leerOrigen, separarOrigenes, usaDrive } from '../shared/origenes.ts'
 import { abrirFlujo, crearCodigo, dibujarFlujo, listarFlujos, mensajeDe, type Codigo, type Guardado } from './api.ts'
 import { Icono } from './iconos.tsx'
@@ -117,16 +117,26 @@ function Copiar({ texto, que }: { texto: string; que: string }) {
 
 type Paso = { texto: ReactNode; orden?: string; que?: string }
 
+const WINDOWS = navigator.userAgent.includes('Windows')
+const COPIAR_CLAVES = WINDOWS ? 'Copy-Item .env.example .env' : 'cp .env.example .env'
+
 function pasos(f: Flujo, carpeta: string): Paso[] {
   const servicios = f.nodos.filter((n) => n.tipo === 'herramienta').map((n) => n.config.servicio)
   const origenes = [...new Set(f.nodos.filter((n) => n.tipo === 'documentos').flatMap((n) => separarOrigenes(String(n.config.origen))))]
   const enProyecto = origenes.filter((o) => { const r = leerOrigen(o); return typeof r !== 'string' && r.tipo === 'carpeta' && !r.absoluta })
   const deFuera = origenes.filter((o) => !enProyecto.includes(o))
   const google = servicios.includes('gmail') || servicios.includes('drive') || usaDrive(origenes)
+  const proveedores = new Set(f.nodos.filter(usaIA).map((n) => n.config.proveedor))
+  const conClave = google || f.langsmith || [...proveedores].some((p) => p !== 'claude-code')
   return [
     { texto: <>Abre una terminal. Copia esta orden, pégala y pulsa Intro para entrar en la carpeta <code>{carpeta.split(/[\\/]/).at(-1)}</code>.</>, orden: `cd "${carpeta}"`, que: 'orden para entrar en la carpeta' },
     { texto: <>Instala lo necesario: <code>npm install</code></>, orden: 'npm install' },
-    { texto: <>Duplica <code>.env.example</code>, llama <code>.env</code> a la copia y completa ahí tus claves.</> },
+    ...(conClave ? [
+      { texto: <>Crea el archivo de tus claves: <code>{COPIAR_CLAVES}</code></>, orden: COPIAR_CLAVES },
+      WINDOWS ? { texto: <>Ábrelo, pega cada clave justo detrás de su <code>=</code> y guarda: <code>notepad .env</code></>, orden: 'notepad .env' }
+        : { texto: <>Abre <code>.env</code> con un editor de texto, pega cada clave justo detrás de su <code>=</code> y guarda.</> },
+    ] : []),
+    ...(proveedores.has('claude-code') ? [{ texto: <>Ten Claude Code instalado y con tu sesión iniciada. El flujo usa tu suscripción.</> }] : []),
     ...enProyecto.map((c) => ({ texto: <>Pon tus documentos en <code>{c}</code>, dentro de esa carpeta.</> })),
     ...deFuera.map((o) => ({ texto: <>El flujo también leerá <code>{o}</code>. Comprueba que quieres que lo haga.</> })),
     ...(google ? [{ texto: <>Prepara el acceso a Google como explica el <code>README.md</code> y conecta tu cuenta: <code>npm run google</code></>, orden: 'npm run google' }] : []),
