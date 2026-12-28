@@ -1,6 +1,6 @@
 import { Background, BaseEdge, ConnectionLineType, ConnectionMode, Controls, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, useNodesInitialized, useReactFlow, useViewportStore, type AriaLabelConfig, type Edge, type EdgeProps, type NodeProps } from '@xyflow/react'
 import { Fragment, memo, useEffect, useId, useMemo, useState, type CSSProperties, type Dispatch, type DragEvent } from 'react'
-import { camposVisibles, LADOS, NOMBRES_TIPO, salidasDe, separarRutas, TIPOS, type Lado, type Nodo, type Tipo } from '../shared/flujo.ts'
+import { camposVisibles, LADOS, NOMBRES_TIPO, salidasDe, separarRutas, TIPOS, type Lado, type Nodo, type Problema, type Tipo } from '../shared/flujo.ts'
 import { separarOrigenes } from '../shared/origenes.ts'
 import { nodoNuevo, puedeConectar, type Accion, type Editor, type NodoVista } from './estado.ts'
 import { Icono } from './iconos.tsx'
@@ -75,9 +75,9 @@ const VISTA_INICIAL = { ...VISTA, minZoom: 0.5 } as const
 const LEJOS = 0.85
 const ARRASTRE = 'application/x-flowsketch'
 
-export function Lienzo({ editor, enviar, bloqueado }: { editor: Editor; enviar: Dispatch<Accion>; bloqueado: boolean }) {
-  const { flujo, seleccion, medidas, arrastre } = editor
-  const { screenToFlowPosition, getViewport, setViewport } = useReactFlow()
+export function Lienzo({ editor, enviar, bloqueado, problemas }: { editor: Editor; enviar: Dispatch<Accion>; bloqueado: boolean; problemas: Problema[] }) {
+  const { flujo, seleccion, medidas, arrastre, mirar } = editor
+  const { screenToFlowPosition, getViewport, setViewport, setCenter } = useReactFlow()
   // A saltos, para no volver a dibujar con cada movimiento de la rueda.
   const escala = useViewportStore((s) => (s.transform[2] < LEJOS ? Math.max(0.2, Math.round(s.transform[2] * 20) / 20) : 1))
   const listo = useNodesInitialized()
@@ -89,10 +89,20 @@ export function Lienzo({ editor, enviar, bloqueado }: { editor: Editor; enviar: 
     if (inicio('x') > x + 1 || inicio('y') > y + 1) void setViewport({ x: Math.max(x, inicio('x')), y: Math.max(y, inicio('y')), zoom })
     // Solo al abrir: después manda quien mueve el lienzo.
   }, [listo])
+  useEffect(() => {
+    const n = mirar && flujo.nodos.find((x) => x.id === mirar.id)
+    if (!n) return
+    const { width, height } = medidas[n.id] ?? { width: 200, height: 86 }
+    void setCenter(n.x + width / 2, n.y + height / 2, { zoom: Math.max(getViewport().zoom, LEJOS) })
+    document.querySelector<HTMLElement>(`.react-flow__node[data-id="${n.id}"]`)?.focus({ preventScroll: true })
+    // Solo cuando se pide: si el nodo se mueve después, la vista no lo sigue.
+  }, [mirar])
+  const incompletos = useMemo(() => new Set(problemas.map((p) => p.nodo)), [problemas])
   const nodos = useMemo(() => flujo.nodos.map((n): NodoVista => ({
+    className: incompletos.has(n.id) ? 'incompleto' : undefined,
     id: n.id, type: 'nodo', data: n, position: arrastre[n.id] ?? { x: n.x, y: n.y }, dragging: n.id in arrastre,
-    measured: medidas[n.id], selected: seleccion.includes(n.id), ariaLabel: `${TIPOS[n.tipo].etiqueta}: ${n.nombre}`,
-  })), [flujo.nodos, seleccion, medidas, arrastre])
+    measured: medidas[n.id], selected: seleccion.includes(n.id), ariaLabel: `${TIPOS[n.tipo].etiqueta}: ${n.nombre}${incompletos.has(n.id) ? '. Le falta algo' : ''}`,
+  })), [flujo.nodos, seleccion, medidas, arrastre, incompletos])
   const uniones = useMemo(() => {
     const porId = new Map(flujo.nodos.map((n) => [n.id, n]))
     return flujo.conexiones.map((c) => ({

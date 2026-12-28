@@ -2,7 +2,7 @@
 import type { Flujo } from '../shared/flujo.ts'
 
 export type Guardado = { archivo: string; nombre: string }
-export type Codigo = { carpeta: string; resumen: string; codigo: string } | { cambiados: string[] }
+export type Codigo = { carpeta: string; respaldo?: string; resumen: string; codigo: string } | { cambiados: string[] }
 
 async function llamar<T>(ruta: string, cuerpo?: unknown, senal?: AbortSignal): Promise<T> {
   let r: Response

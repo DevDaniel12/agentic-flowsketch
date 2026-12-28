@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EJEMPLOS } from '../shared/ejemplos.ts'
 import { configInicial, LADOS, leerFlujo, type Flujo } from '../shared/flujo.ts'
-import { abrir, cambiarSalida, configurar, hayCambios, nodoNuevo, nombreMalo, ponerCampo, ponerLista, reducir, type Editor } from '../web/estado.ts'
+import { abrir, cambiarSalida, configurar, hayCambios, nodoNuevo, nombreMalo, ponerCampo, ponerLista, problemasDe, reducir, type Editor } from '../web/estado.ts'
 
 const base = (): Flujo => leerFlujo({
   id: 'prueba', nombre: 'Prueba', langsmith: false,
@@ -143,4 +143,89 @@ test('«Tarea» no sirve como nombre', () => {
 test('un flujo guardado con el campo anterior conserva su carpeta', () => {
   const f = leerFlujo({ ...base(), nodos: [{ id: 'd', tipo: 'documentos', nombre: 'D', x: 0, y: 0, config: { carpeta: 'mis papeles' }, notas: '' }] })
   assert.equal(f.nodos[0]!.config.origen, 'mis papeles')
+})
+
+const deshacer = (e: Editor) => reducir(e, { tipo: 'deshacer' })
+const rehacer = (e: Editor) => reducir(e, { tipo: 'rehacer' })
+/** Lo que manda React Flow, con la única función que usa el editor. */
+const cambios = (lista: { type: string }[]) => ({ getByType: (tipo: string) => lista.filter((c) => c.type === tipo) }) as never
+
+test('deshacer y rehacer recorren cualquier cambio, y volver a lo guardado cuenta como guardado', () => {
+  const inicio = abrir(base(), true)
+  let e = arrastrar(inicio, 'inicio', 'abajo', 'a', 'arriba')
+  e = reducir(e, { tipo: 'renombrar', id: 'a', nombre: 'Tres' })
+  e = reducir(e, { tipo: 'nodos', cambios: cambios([{ type: 'remove', id: 'a' } as never]) })
+  const flujos = [e.flujo]
+  assert.deepEqual(e.flujo.conexiones, [])
+  while (e.pasado.length) { e = deshacer(e); flujos.push(e.flujo) }
+  assert.equal(flujos.length, 4)
+  assert.equal(e.flujo, inicio.flujo)
+  assert.ok(!hayCambios(e))
+  assert.equal(texto(flujos[1]!, 'b'), '{{Tres}} {{entrada}}')
+  assert.deepEqual(flujos[1]!.conexiones.map((c) => [c.id, c.ladoDesde]), [['inicio-salida-a', 'abajo']])
+  assert.equal(deshacer(e), e)
+  for (const f of flujos.slice(0, -1).reverse()) { e = rehacer(e); assert.equal(e.flujo, f) }
+  assert.equal(rehacer(e), e)
+  // Un cambio nuevo quita lo que se podía rehacer. Abrir otro flujo empieza de cero.
+  e = arrastrar(deshacer(deshacer(e)), 'a', 'derecha', 'b', 'izquierda')
+  assert.deepEqual([e.futuro.length, e.pasado.length], [0, 2])
+  assert.deepEqual(reducir(e, { tipo: 'abrir', flujo: base(), enDisco: true }).pasado, [])
+})
+
+test('un texto se deshace entero, y cada campo por separado', () => {
+  let e = abrir(base(), true)
+  const escribir = (clave: string, valor: string) => { e = reducir(e, { tipo: 'cambiar', cambio: (f) => ponerCampo(f, 'a', clave, valor), grupo: `a ${clave}` }) }
+  for (const t of ['h', 'ho', 'hola']) escribir('texto', t)
+  assert.equal(e.pasado.length, 1)
+  escribir('otro', 'x')
+  escribir('texto', 'hola y adiós')
+  assert.equal(e.pasado.length, 3)
+  e = deshacer(e)
+  assert.equal(texto(e.flujo, 'a'), 'hola')
+  // Lo que se escribe después de deshacer, de guardar o de elegir otra cosa es un cambio aparte.
+  escribir('otro', 'y')
+  assert.equal(e.pasado.length, 3)
+  e = reducir(e, { tipo: 'guardado', flujo: e.flujo })
+  escribir('otro', 'yo')
+  assert.ok(!hayCambios(deshacer(e)))
+  for (const nombre of ['T', 'Tr', 'Tres']) e = reducir(e, { tipo: 'renombrar', id: 'a', nombre })
+  assert.equal(e.pasado.length, 5)
+  assert.equal(reducir(e, { tipo: 'renombrar', id: 'a', nombre: 'Tres' }), e)
+})
+
+test('mover con las flechas se deshace de una vez, y a mitad de un arrastre no se deshace', () => {
+  let e = abrir(base(), true)
+  const mover = (x: number, dragging: boolean) => { e = reducir(e, { tipo: 'nodos', cambios: cambios([{ type: 'position', id: 'a', dragging, position: { x, y: 0 } } as never]) }) }
+  for (const x of [5, 10, 15]) mover(x, false)
+  assert.equal(e.pasado.length, 1)
+  mover(50, true)
+  assert.equal(deshacer(e), e)
+  mover(60, false)
+  assert.equal(e.pasado.length, 2)
+  e = deshacer(e)
+  assert.equal(e.flujo.nodos.find((n) => n.id === 'a')!.x, 15)
+  assert.equal(deshacer(e).flujo.nodos.find((n) => n.id === 'a')!.x, 0)
+})
+
+test('lo que dibuja la IA entra en el historial, que tiene un límite', () => {
+  let e = arrastrar(abrir(base(), true), 'a', 'derecha', 'b', 'izquierda')
+  const antes = e.flujo
+  e = reducir(e, { tipo: 'redibujar', flujo: { ...antes, nodos: antes.nodos.slice(0, 1), conexiones: [] } })
+  assert.equal(deshacer(e).flujo, antes)
+  assert.ok(!hayCambios(deshacer(deshacer(e))))
+  for (let i = 0; i < 300; i++) e = reducir(e, { tipo: 'cambiar', cambio: (f) => ({ ...f, nombre: `n${i}` }) })
+  assert.equal(e.pasado.length, 100)
+})
+
+test('cada problema dice en qué nodo está, y se puede ir a él', () => {
+  const f = base()
+  f.nodos.find((n) => n.id === 'b')!.notas = 'En mayúsculas'
+  const p = problemasDe(f)
+  for (const id of ['inicio', 'a', 'b']) assert.ok(p.some((x) => x.nodo === id && x.mensaje.includes('Conecta')), id)
+  assert.ok(p.some((x) => x.nodo === 'b' && /todavía no funcionan/.test(x.mensaje)))
+  for (const { crear } of EJEMPLOS) for (const x of problemasDe(crear())) assert.ok(x.nodo, x.mensaje)
+  const e = abrir(f, true)
+  const ido = reducir(e, { tipo: 'ir', id: 'b' })
+  assert.deepEqual([ido.seleccion, ido.mirar], [['b'], { id: 'b' }])
+  assert.equal(reducir(e, { tipo: 'ir', id: 'nadie' }), e)
 })

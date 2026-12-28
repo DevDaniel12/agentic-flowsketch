@@ -88,10 +88,8 @@ async function leerRegistro(carpeta: string, f: Flujo): Promise<Registro> {
   return { flujo: r.flujo, archivos: r.archivos }
 }
 
-export type Guardado = { carpeta: string } | { cambiados: string[] }
-
-/** Si `senal` ya está cancelada cuando toca escribir, lanza un error y no cambia nada. */
-export async function guardarProyecto(f: Flujo, archivos: Record<string, string>, confirmar: boolean, base = path.join(RAIZ, 'proyectos'), senal?: AbortSignal): Promise<Guardado> {
+/** Los archivos que no están como los dejó FlowSketch ni como los va a dejar: alguien los editó. No escribe nada. */
+export async function buscarCambios(f: Flujo, archivos: Record<string, string>, base = path.join(RAIZ, 'proyectos')): Promise<{ carpeta: string; anterior: Registro; cambiados: string[] }> {
   const carpeta = path.join(base, nombreArchivo(f.nombre))
   await sinEnlaces(carpeta, REGISTRO)
   await sinEnlaces(carpeta, '.respaldo')
@@ -104,6 +102,15 @@ export async function guardarProyecto(f: Flujo, archivos: Record<string, string>
     if (!actual) continue
     if (![anterior.archivos, nuevas].some((h) => Object.hasOwn(h, ruta) && h[ruta] === huella(actual))) cambiados.push(ruta)
   }
+  return { carpeta, anterior, cambiados }
+}
+
+/** `respaldo` es la carpeta con la copia de lo que se editó a mano, si había algo. */
+export type Guardado = { carpeta: string; respaldo?: string } | { cambiados: string[] }
+
+/** Si `senal` ya está cancelada cuando toca escribir, lanza un error y no cambia nada. */
+export async function guardarProyecto(f: Flujo, archivos: Record<string, string>, confirmar: boolean, base = path.join(RAIZ, 'proyectos'), senal?: AbortSignal): Promise<Guardado> {
+  const { carpeta, anterior, cambiados } = await buscarCambios(f, archivos, base)
   if (cambiados.length && !confirmar) return { cambiados }
 
   senal?.throwIfAborted()
@@ -112,8 +119,8 @@ export async function guardarProyecto(f: Flujo, archivos: Record<string, string>
   const anotar = () => escribirEntero(path.join(carpeta, REGISTRO), `${JSON.stringify(registro, null, 2)}\n`)
   await mkdir(carpeta, { recursive: true })
   await anotar()
+  const respaldo = path.join(carpeta, '.respaldo', new Date().toISOString().replace(/[:.]/g, '-'))
   try {
-    const respaldo = path.join(carpeta, '.respaldo', new Date().toISOString().replace(/[:.]/g, '-'))
     for (const ruta of cambiados) {
       await mkdir(path.dirname(path.join(respaldo, ruta)), { recursive: true })
       await copyFile(path.join(carpeta, ruta), path.join(respaldo, ruta))
@@ -132,5 +139,5 @@ export async function guardarProyecto(f: Flujo, archivos: Record<string, string>
     throw error
   }
   await anotar()
-  return { carpeta }
+  return { carpeta, ...(cambiados.length ? { respaldo } : {}) }
 }

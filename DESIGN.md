@@ -91,6 +91,7 @@ Controles de 8 px, nodos de 12 px y diálogos de 14 px. Los iconos usan 7 u 8 px
 ## Components
 
 - **Nodo:** icono, tipo, nombre y una línea de detalle. Por debajo del 85 % de escala muestra solo el icono y el nombre, más grandes, sin cambiar de tamaño.
+- **Nodo incompleto:** una «!» en su esquina. Al elegirlo, el panel dice qué falta. Sin nada elegido, el panel lo lista todo y cada punto lleva a su nodo.
 - **Miniatura:** dibuja la forma de un flujo con los mismos iconos, colores y líneas que el lienzo.
 - **Insertar dato:** un botón junto al título del campo abre la lista de datos y se cierra al elegir uno.
 - **Código creado:** primero los pasos, cada orden con su botón de copiar. La ruta y el código van plegados.
