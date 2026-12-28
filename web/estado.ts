@@ -1,6 +1,6 @@
 // El estado del editor, en un solo sitio. Todo cambio del flujo pasa por `conFlujo`.
 import type { Connection, Edge, EdgeChangeset, Node, NodeChangeset } from '@xyflow/react'
-import { configInicial, REFERENCIA, TIPOS, type Conexion, type Flujo, type Nodo, type Salida, type Tipo, type Valor } from '../shared/flujo.ts'
+import { admiteVarias, configInicial, REFERENCIA, salidasDe, TIPOS, type Conexion, type Flujo, type Nodo, type Salida, type Tipo, type Valor } from '../shared/flujo.ts'
 
 export type NodoVista = Node<Nodo, 'nodo'>
 type Punto = { x: number; y: number }
@@ -111,7 +111,12 @@ export function borrar(f: Flujo, ids: string[]): Flujo {
   return nodos.length === f.nodos.length && conexiones.length === f.conexiones.length ? f : { ...f, nodos, conexiones }
 }
 
-export const configurar = (f: Flujo, id: string, cambio: (n: Nodo) => Partial<Nodo>): Flujo => ({ ...f, nodos: f.nodos.map((n) => (n.id === id ? { ...n, ...cambio(n) } : n)) })
+/** Al quitar un camino de un nodo Rutas se van sus conexiones. */
+export function configurar(f: Flujo, id: string, cambio: (n: Nodo) => Partial<Nodo>): Flujo {
+  const nodos = f.nodos.map((n) => (n.id === id ? { ...n, ...cambio(n) } : n))
+  const nodo = nodos.find((n) => n.id === id)
+  return { ...f, nodos, conexiones: nodo ? f.conexiones.filter((c) => c.desde !== id || salidasDe(nodo).some(([s]) => s === c.salida)) : f.conexiones }
+}
 
 export function nodoNuevo(f: Flujo, tipo: Tipo, { x, y }: Punto): Nodo {
   const libre = (usados: string[], opcion: (i: number) => string) => { for (let i = 1; ; i++) if (!usados.includes(igual(opcion(i)))) return opcion(i) }
@@ -128,14 +133,14 @@ export function nodoNuevo(f: Flujo, tipo: Tipo, { x, y }: Punto): Nodo {
 export function puedeConectar(f: Flujo, c: Connection | Edge): boolean {
   const origen = f.nodos.find((n) => n.id === c.source)
   const destino = f.nodos.find((n) => n.id === c.target)
-  return !!origen && !!destino && origen !== destino && TIPOS[destino.tipo].entrada && TIPOS[origen.tipo].salidas.some(([s]) => s === c.sourceHandle)
+  return !!origen && !!destino && origen !== destino && TIPOS[destino.tipo].entrada && salidasDe(origen).some(([s]) => s === c.sourceHandle)
 }
 
-/** Cada salida admite una sola conexión: la nueva sustituye a la anterior. */
+/** Si la salida admite una sola conexión, la nueva sustituye a la anterior. */
 export function conectar(f: Flujo, c: Connection): Flujo {
   if (!puedeConectar(f, c)) return f
   const salida = c.sourceHandle as Salida
   const nueva: Conexion = { id: `${c.source}-${salida}-${c.target}`, desde: c.source, salida, hasta: c.target }
   if (f.conexiones.some((x) => x.id === nueva.id)) return f
-  return { ...f, conexiones: [...f.conexiones.filter((x) => x.desde !== c.source || x.salida !== salida), nueva] }
+  return { ...f, conexiones: [...f.conexiones.filter((x) => admiteVarias(salida) || x.desde !== c.source || x.salida !== salida), nueva] }
 }

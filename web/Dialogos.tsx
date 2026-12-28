@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { EJEMPLOS, vacio } from '../shared/ejemplos.ts'
 import type { Flujo } from '../shared/flujo.ts'
+import { separarOrigenes } from '../shared/origenes.ts'
 import { abrirFlujo, crearCodigo, listarFlujos, mensajeDe, type Codigo, type Guardado } from './api.ts'
 import { Icono } from './iconos.tsx'
 
@@ -89,7 +90,7 @@ function Copiar({ texto, que }: { texto: string; que: string }) {
 function pasos(f: Flujo, carpeta: string): ReactNode[] {
   const servicios = f.nodos.filter((n) => n.tipo === 'herramienta').map((n) => n.config.servicio)
   const google = servicios.includes('gmail') || servicios.includes('drive')
-  const carpetas = [...new Set(f.nodos.filter((n) => n.tipo === 'documentos').map((n) => String(n.config.carpeta)))]
+  const carpetas = separarOrigenes(f.nodos.filter((n) => n.tipo === 'documentos').map((n) => String(n.config.origen)).join('\n'))
   return [
     <>Abre una terminal en la carpeta: <code>cd "{carpeta}"</code></>,
     <>Instala lo necesario: <code>npm install</code></>,

@@ -1,8 +1,9 @@
 // Ejecuta el flujo en la terminal: pregunta, pide aprobaciones y muestra el resultado.
 import { createInterface } from 'node:readline'
-import { Command, INTERRUPT, isInterrupted } from '@langchain/langgraph'
+import { Command, GraphRecursionError, INTERRUPT, isInterrupted } from '@langchain/langgraph'
 import type { Peticion } from './lib/aprobacion.ts'
-import { cerrar, grafo, PREGUNTA } from './grafo.ts'
+import { resultadoFinal } from './lib/estado.ts'
+import { cerrar, grafo, MAX_PASOS, PREGUNTA } from './grafo.ts'
 
 // Un correo o una página no puede usar códigos de terminal para ocultar lo que se aprueba.
 const limpio = (t: string) => t.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')
@@ -46,7 +47,7 @@ process.on('SIGINT', detener)
 
 async function ejecutar(): Promise<string> {
   const entrada = process.argv.slice(2).join(' ') || (await leer(`${PREGUNTA}\n> `))
-  const config = { configurable: { thread_id: crypto.randomUUID() }, recursionLimit: 100, signal: parada.signal }
+  const config = { configurable: { thread_id: crypto.randomUUID() }, recursionLimit: MAX_PASOS, signal: parada.signal }
   let estado = await grafo.invoke({ entrada }, config)
   while (isInterrupted<Peticion>(estado)) {
     const respuestas: Record<string, { aprobado: boolean; detalle: string }> = {}
@@ -57,13 +58,16 @@ async function ejecutar(): Promise<string> {
     }
     estado = await grafo.invoke(new Command({ resume: respuestas }), config)
   }
-  return estado.anterior
+  return resultadoFinal(estado)
 }
 
 try {
   console.log(`\n${limpio(await Promise.race([ejecutar(), detenido]))}`)
 } catch (error) {
-  const mensaje = `\nEl flujo se detuvo: ${error instanceof Error ? error.message : error}\n`
+  const motivo = error instanceof GraphRecursionError
+    ? `pasó el límite de ${MAX_PASOS} pasos. Puede que dé vueltas sin fin: revisa en el dibujo qué condición termina cada vuelta.`
+    : error instanceof Error ? error.message : error
+  const mensaje = `\nEl flujo se detuvo: ${motivo}\n`
   await new Promise((listo) => process.stderr.write(mensaje, listo))
   process.exitCode = 1
 } finally {

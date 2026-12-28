@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type Dispatch } from 'react'
-import { camposVisibles, TIPOS, type Campo, type Flujo, type Nodo, type Valor } from '../shared/flujo.ts'
+import { camposVisibles, salidasDe, TIPOS, type Campo, type Flujo, type Nodo, type Valor } from '../shared/flujo.ts'
 import { borrar, configurar, nombreMalo, type Accion, type Editor } from './estado.ts'
 import { Icono } from './iconos.tsx'
 
@@ -13,7 +13,7 @@ export function Panel({ editor: { flujo, seleccion }, enviar, ia }: Props) {
   if (nodo) return <aside className="panel nokey" aria-label="Configurar el nodo"><FormularioNodo key={nodo.id} nodo={nodo} flujo={flujo} enviar={enviar} ia={ia} />{eliminar('Borrar nodo')}</aside>
   if (conexion) {
     const desde = flujo.nodos.find((n) => n.id === conexion.desde)!
-    const salida = TIPOS[desde.tipo].salidas.find(([s]) => s === conexion.salida)?.[1]
+    const salida = salidasDe(desde).find(([s]) => s === conexion.salida)?.[1]
     return (
       <aside className="panel nokey" aria-label="Conexión">
         <h2>Conexión</h2>
@@ -49,6 +49,7 @@ function FormularioNodo({ nodo, flujo, enviar, ia }: { nodo: Nodo; flujo: Flujo;
   const def = TIPOS[nodo.tipo]
   const poner = (clave: string, valor: Valor) => enviar({ tipo: 'cambiar', cambio: (f) => configurar(f, nodo.id, (n) => ({ config: { ...n.config, [clave]: valor } })) })
   const datos: [string, string][] = [['entrada', 'Lo que escribió la persona'], ['anterior', 'Resultado del paso anterior'],
+    ...(flujo.conexiones.some((c) => c.hasta === nodo.id && flujo.nodos.some((n) => n.id === c.desde && n.tipo === 'orquestador')) ? [['tarea', 'Tarea que le toca'] as [string, string]] : []),
     ...flujo.nodos.filter((n) => n.id !== nodo.id && n.tipo !== 'fin' && n.tipo !== 'inicio' && n.nombre.trim()).map((n): [string, string] => [n.nombre.trim(), n.nombre])]
   return (
     <>
@@ -106,7 +107,7 @@ function CampoNodo({ campo: c, valor, poner, datos }: { campo: Campo; valor: Val
       <label htmlFor={id}>{c.etiqueta} {c.opcional && <em>opcional</em>}</label>
       {c.tipo === 'opcion' && <select {...comun} value={valor} onChange={(ev) => poner(ev.target.value)}>{c.opciones?.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>}
       {c.tipo === 'texto' && <input {...comun} value={valor} maxLength={20_000} autoComplete="off" onChange={(ev) => poner(ev.target.value)} />}
-      {c.tipo === 'parrafo' && <textarea {...comun} ref={area} rows={4} value={valor} maxLength={20_000} onChange={(ev) => poner(ev.target.value)} />}
+      {(c.tipo === 'parrafo' || c.tipo === 'lista') && <textarea {...comun} ref={area} rows={4} value={valor} maxLength={20_000} onChange={(ev) => poner(ev.target.value)} />}
       {c.tipo === 'numero' && <input {...comun} type="number" min={c.min} max={c.max} value={borrador ?? valor} aria-invalid={malo}
         onChange={(ev) => { setBorrador(ev.target.value); if (valido(ev.target.value)) poner(Number(ev.target.value)) }} onBlur={() => setBorrador(undefined)} />}
       {malo && <small className="error" role="alert">Escribe un número entero entre {c.min} y {c.max}. Se conserva {valor}.</small>}

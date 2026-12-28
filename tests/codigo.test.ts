@@ -13,7 +13,7 @@ const sinErrores = async (f: Flujo) => assert.equal(await comprobar(crearProyect
 const con = (i: number, cambio: (f: Flujo) => void) => { const f = EJEMPLOS[i]!.crear(); cambio(f); return f }
 const nodo = (f: Flujo, id: string) => f.nodos.find((n) => n.id === id)!
 
-test('los ejemplos, y entre ellos los ocho nodos, crean código con tipos correctos', { concurrency: true }, async (t) => {
+test('los ejemplos, y entre ellos todos los tipos de nodo menos Prompt, crean código con tipos correctos', { concurrency: true }, async (t) => {
   await Promise.all([
     ...EJEMPLOS.map((e) => t.test(e.titulo, () => sinErrores(e.crear()))),
     t.test('vacío', () => sinErrores(vacio())),
@@ -46,7 +46,7 @@ test('ningún campo de ningún nodo deja texto fuera de las comillas', () => {
         f.nombre = ataque
         for (const n of f.nodos) {
           n.nombre = `${ataque} ${n.id}`
-          for (const c of TIPOS[n.tipo].campos) if (c.tipo === 'texto' || c.tipo === 'parrafo') n.config[c.clave] = ataque
+          for (const c of TIPOS[n.tipo].campos) if (c.tipo === 'texto' || c.tipo === 'parrafo') n.config[c.clave] = ataque; else if (c.clave === 'rutas') n.config[c.clave] = `${ataque}\n${ataque} 2\n${ataque} 3`
           if (n.tipo === 'condicion') n.config.regla = regla
         }
         const codigo = crearGrafo(f)
@@ -94,13 +94,13 @@ test('el archivo de claves de ejemplo tiene exactamente estas líneas', () => {
 test('lo que se escribe en cada campo llega al código', () => {
   const codigo = crearGrafo(con(0, (f) => {
     nodo(f, 'inicio').config.pregunta = 'P-INICIO'
-    Object.assign(nodo(f, 'buscar').config, { carpeta: 'CARPETA', consulta: 'CONSULTA', maximo: 13 })
+    Object.assign(nodo(f, 'buscar').config, { origen: 'CARPETA', consulta: 'CONSULTA', maximo: 13 })
     Object.assign(nodo(f, 'hay').config, { texto: 'TEXTO', regla: 'ia', pregunta: 'P-IA', proveedor: 'openai', modelo: 'M-IA' })
     Object.assign(nodo(f, 'responder').config, { modelo: 'M-RESPONDER', sistema: 'SISTEMA', mensaje: 'MENSAJE' })
   }))
   for (const linea of [
     'export const PREGUNTA = "P-INICIO"',
-    '  return contenido("paso_buscar", await buscarDocumentos("CARPETA", rellenar("CONSULTA", estado), 13))',
+    '  return contenido("paso_buscar", await buscarDocumentos(["CARPETA"], rellenar("CONSULTA", estado), 13))',
     '  const texto = rellenar("TEXTO", estado)',
     '  return decision("paso_hay", await decidir(new ChatOpenAI({ model: "M-IA" }), "P-IA", texto))',
     '  return contenido("paso_responder", await preguntar(new ChatAnthropic({ model: "M-RESPONDER", maxTokens: 16000 }), rellenar("SISTEMA", estado), rellenar("MENSAJE", estado)))',
@@ -175,7 +175,7 @@ test('los proyectos creados arrancan', { concurrency: true }, async (t) => {
   const locales = () => cadena('Locales', [
     pieza('inicio', 'inicio', {}), pieza('p', 'prompt', { texto: 'gatos {{entrada}}' }),
     pieza('c1', 'condicion', { regla: 'contiene', valor: 'H' }), pieza('c2', 'condicion', { texto: '{{entrada}}', regla: 'igual', valor: 'Hola' }), pieza('c3', 'condicion', { texto: '{{N d}}', regla: 'vacio' }),
-    pieza('d', 'documentos', { carpeta: 'mis docs/ñ', maximo: 1 }), pieza('a', 'aprobacion', { mensaje: 'Revisa {{N d}}' }), pieza('fin', 'fin', { resultado: 'FIN {{N d}}' }),
+    pieza('d', 'documentos', { origen: 'mis docs/ñ', maximo: 1 }), pieza('a', 'aprobacion', { mensaje: 'Revisa {{N d}}' }), pieza('fin', 'fin', { resultado: 'FIN {{N d}}' }),
   ])
   const documentos = { 'mis docs/ñ/a.md': 'Los gatos duermen.' }
   await Promise.all([

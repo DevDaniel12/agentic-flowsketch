@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import Anthropic from '@anthropic-ai/sdk'
-import { Aviso, leerFlujo, nombreArchivo, revisarFlujo, type Flujo } from '../shared/flujo.ts'
+import { Aviso, leerFlujo, nombreArchivo, renovarNombres, revisarFlujo, type Flujo } from '../shared/flujo.ts'
 import { crearProyecto, RAIZ } from './codigo.ts'
 import { dibujar, elegirIA, programar, type IA } from './ia.ts'
 import { comprobar, escribirEntero, guardarProyecto } from './proyecto.ts'
@@ -36,7 +36,7 @@ const siNoExiste = <T>(hacer: () => T) => (e: NodeJS.ErrnoException): T => {
 async function leerGuardado(archivo: string): Promise<Flujo> {
   const t = await readFile(archivo, 'utf8').catch(siNoExiste(() => { throw new Aviso('Ese flujo ya no existe.') }))
   try {
-    return leerFlujo(JSON.parse(t))
+    return renovarNombres(leerFlujo(JSON.parse(t)))
   } catch (error) {
     if (!(error instanceof SyntaxError || error instanceof Aviso)) throw error
     throw new Aviso(`El archivo ${path.basename(archivo)} está dañado.${error instanceof Aviso ? ` ${error.message}` : ''}`)

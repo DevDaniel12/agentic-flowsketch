@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EJEMPLOS } from '../shared/ejemplos.ts'
-import { leerFlujo, type Flujo } from '../shared/flujo.ts'
-import { abrir, nodoNuevo, nombreMalo, reducir } from '../web/estado.ts'
+import { configInicial, leerFlujo, type Flujo } from '../shared/flujo.ts'
+import { abrir, conectar, configurar, nodoNuevo, nombreMalo, reducir } from '../web/estado.ts'
 
 const base = (): Flujo => leerFlujo({
   id: 'prueba', nombre: 'Prueba', langsmith: false,
@@ -54,4 +54,29 @@ test('un nodo nuevo no repite un nombre que solo cambia en las mayúsculas', () 
   const f = base()
   f.nodos.find((n) => n.id === 'a')!.nombre = 'modelo'
   assert.equal(nodoNuevo(f, 'modelo', { x: 0, y: 0 }).nombre, 'Modelo 2')
+})
+
+test('una salida sin nombre va a varios nodos y un camino a uno solo; al quitar un camino se va su conexión', () => {
+  let f = base()
+  f.nodos.push({ id: 'r', tipo: 'rutas', nombre: 'Elegir', x: 0, y: 0, config: configInicial('rutas'), notas: '' })
+  const une = (source: string, sourceHandle: string, target: string) => { f = conectar(f, { source, sourceHandle, target, targetHandle: null }) }
+  une('inicio', 'salida', 'a')
+  une('inicio', 'salida', 'r')
+  une('r', 'ruta_1', 'a')
+  une('r', 'ruta_3', 'a')
+  une('r', 'ruta_3', 'b')
+  une('r', 'ruta_4', 'b')
+  assert.deepEqual(f.conexiones.map((c) => c.id), ['inicio-salida-a', 'inicio-salida-r', 'r-ruta_1-a', 'r-ruta_3-b'])
+  f = configurar(f, 'r', (n) => ({ config: { ...n.config, rutas: 'Ventas\nSoporte' } }))
+  assert.deepEqual(f.conexiones.map((c) => c.id), ['inicio-salida-a', 'inicio-salida-r', 'r-ruta_1-a'])
+  leerFlujo(f)
+})
+
+test('«Tarea» no sirve como nombre', () => {
+  assert.ok(nombreMalo(base().nodos, 'a', 'Tarea'))
+})
+
+test('un flujo guardado con el campo anterior conserva su carpeta', () => {
+  const f = leerFlujo({ ...base(), nodos: [{ id: 'd', tipo: 'documentos', nombre: 'D', x: 0, y: 0, config: { carpeta: 'mis papeles' }, notas: '' }] })
+  assert.equal(f.nodos[0]!.config.origen, 'mis papeles')
 })
