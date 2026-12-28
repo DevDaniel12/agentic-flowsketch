@@ -48,8 +48,9 @@ export function App() {
     } catch (e) { avisar(e) }
   }
 
-  const elegir = (nuevo: Flujo, enDisco: boolean) => {
-    const seguir = () => { enviar({ tipo: 'abrir', flujo: nuevo, enDisco }); setError(''); setDibujo(undefined); cerrar() }
+  /** `despues` es el diálogo que sigue, si hay alguno. */
+  const elegir = (nuevo: Flujo, enDisco: boolean, despues?: Dialogo) => {
+    const seguir = () => { enviar({ tipo: 'abrir', flujo: nuevo, enDisco }); setError(''); setDibujo(undefined); setDialogo(despues) }
     if (cambios) setDialogo({ tipo: 'descartar', seguir })
     else seguir()
   }
@@ -103,7 +104,7 @@ export function App() {
           <Panel editor={editor} enviar={enviar} ia={ia} />
         </div>
       </ReactFlowProvider>
-      {dialogo?.tipo === 'abrir' && <DialogoAbrir elegir={elegir} cerrar={cerrar} />}
+      {dialogo?.tipo === 'abrir' && <DialogoAbrir ia={ia} elegir={elegir} describir={() => elegir(vacio(), false, { tipo: 'dibujar' })} cerrar={cerrar} />}
       {dialogo?.tipo === 'descartar' && <DialogoDescartar nombre={flujo.nombre} guardar={guardar} avisar={avisar} seguir={dialogo.seguir} cerrar={cerrar} />}
       {dialogo?.tipo === 'dibujar' && <DialogoDibujar flujo={flujo} alDibujar={alDibujar} cerrar={cerrar} />}
       {dialogo?.tipo === 'codigo' && <DialogoCodigo flujo={dialogo.flujo} cerrar={cerrar} />}
