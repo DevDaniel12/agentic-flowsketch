@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { EJEMPLOS, vacio } from '../shared/ejemplos.ts'
 import type { Flujo } from '../shared/flujo.ts'
 import { separarOrigenes } from '../shared/origenes.ts'
-import { abrirFlujo, crearCodigo, listarFlujos, mensajeDe, type Codigo, type Guardado } from './api.ts'
+import { abrirFlujo, crearCodigo, dibujarFlujo, listarFlujos, mensajeDe, type Codigo, type Guardado } from './api.ts'
 import { Icono } from './iconos.tsx'
 
 /** Si se cierra un diálogo mientras espera, lo que llegue después ya no debe cambiar el editor. */
@@ -100,6 +100,54 @@ function pasos(f: Flujo, carpeta: string): ReactNode[] {
     ...(servicios.includes('web') ? [<>Ten Google Chrome instalado.</>] : []),
     <>Ejecuta el flujo: <code>npm start</code></>,
   ]
+}
+
+/** Mientras la IA dibuja, el diálogo impide editar: su respuesta reemplaza el dibujo entero. */
+export function DialogoDibujar({ flujo, alDibujar, cerrar }: { flujo: Flujo; alDibujar: (nuevo: Flujo, explicacion: string) => void; cerrar: () => void }) {
+  const [peticion, setPeticion] = useState('')
+  const [error, setError] = useState('')
+  const [segundos, setSegundos] = useState<number>()
+  const corte = useRef<AbortController>(undefined)
+  const cuadro = useRef<HTMLTextAreaElement>(null)
+  // Al abrirse, el diálogo lleva el foco a su primer botón: aquí se pasa al cuadro.
+  useEffect(() => { cuadro.current?.focus(); return () => corte.current?.abort() }, [])
+  const dibujar = async () => {
+    if (!peticion.trim() || segundos !== undefined) return
+    const { signal } = corte.current = new AbortController()
+    const inicio = Date.now()
+    setError('')
+    setSegundos(0)
+    const reloj = setInterval(() => setSegundos(Math.round((Date.now() - inicio) / 1000)), 1000)
+    try {
+      const r = await dibujarFlujo(flujo, peticion, signal)
+      if (!signal.aborted) alDibujar(r.flujo, r.explicacion)
+    } catch (e) {
+      if (!signal.aborted) setError(mensajeDe(e))
+    } finally {
+      clearInterval(reloj)
+      setSegundos(undefined)
+    }
+  }
+  const esperando = segundos !== undefined
+  return (
+    <Dialogo titulo="Dibujar con IA" cerrar={cerrar}>
+      <form onSubmit={(ev) => { ev.preventDefault(); void dibujar() }}>
+        <div className="campo">
+          <label htmlFor="peticion">Qué quieres que haga el flujo, o qué quieres cambiar</label>
+          <textarea id="peticion" rows={5} maxLength={10_000} ref={cuadro} readOnly={esperando} value={peticion} aria-describedby="peticion-ayuda" onChange={(ev) => setPeticion(ev.target.value)}
+            placeholder="Por ejemplo: resume lo que escribo y pídeme permiso antes de enviarlo por Gmail"
+            onKeyDown={(ev) => { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); void dibujar() } }} />
+          <small id="peticion-ayuda">La IA recibe tu petición y el flujo actual, con todos sus textos. Podrás deshacer el cambio.</small>
+        </div>
+        {error && <p className="aviso-error" role="alert">{error}</p>}
+        {esperando && <><p role="status">La IA está dibujando. Puede tardar un par de minutos.</p><progress aria-label="Dibujando" /><p className="tenue">{segundos} s</p></>}
+        <div className="acciones">
+          <button type="button" onClick={esperando ? () => corte.current?.abort() : cerrar}>{esperando ? 'Detener' : 'Cancelar'}</button>
+          <button type="submit" className="principal" disabled={esperando || !peticion.trim()}>Dibujar</button>
+        </div>
+      </form>
+    </Dialogo>
+  )
 }
 
 export function DialogoCodigo({ flujo, cerrar }: { flujo: Flujo; cerrar: () => void }) {

@@ -32,7 +32,7 @@ export function Panel({ editor: { flujo, seleccion }, enviar, ia }: Props) {
       </label>
       <h3>Inteligencia artificial</h3>
       {ia ? <p>Conectada: <strong>{ia}</strong>.</p> : ia === null
-        ? <p>No hay ninguna conectada. Puedes dibujar, guardar y crear el código igual. Solo hace falta si escribes «Instrucciones para la IA» en un nodo.</p>
+        ? <p>No hay ninguna conectada. Puedes dibujar, guardar y crear el código igual. Solo hace falta para «Dibujar con IA» y para las «Instrucciones para la IA» de un nodo.</p>
         : <p>{ia === false ? 'No se pudo comprobar si hay una conectada. Guarda el flujo y recarga la página para intentarlo otra vez.' : 'Comprobando…'}</p>}
       <h3>Cómo se usa</h3>
       <ul>

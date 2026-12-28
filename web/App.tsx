@@ -3,12 +3,12 @@ import { useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useStat
 import { vacio } from '../shared/ejemplos.ts'
 import type { Flujo } from '../shared/flujo.ts'
 import { guardarFlujo, mensajeDe, pedirEstado } from './api.ts'
-import { DialogoAbrir, DialogoCodigo, DialogoDescartar } from './Dialogos.tsx'
+import { DialogoAbrir, DialogoCodigo, DialogoDescartar, DialogoDibujar } from './Dialogos.tsx'
 import { abrir, hayCambios, reducir } from './estado.ts'
 import { Lienzo, Paleta } from './Lienzo.tsx'
 import { Panel } from './Panel.tsx'
 
-type Dialogo = { tipo: 'abrir' } | { tipo: 'descartar'; seguir: () => void } | { tipo: 'codigo'; flujo: Flujo }
+type Dialogo = { tipo: 'abrir' } | { tipo: 'descartar'; seguir: () => void } | { tipo: 'codigo'; flujo: Flujo } | { tipo: 'dibujar' }
 
 export function App() {
   const [editor, enviar] = useReducer(reducir, undefined, () => abrir(vacio(), false))
@@ -16,6 +16,8 @@ export function App() {
   const [ia, setIA] = useState<string | null | false>()
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
+  /** Lo último que dibujó la IA, para poder deshacerlo. */
+  const [dibujo, setDibujo] = useState<{ antes: Flujo; despues: Flujo; explicacion: string }>()
   const { flujo } = editor
   const cambios = hayCambios(editor)
   const ultimo = useRef(flujo)
@@ -47,9 +49,15 @@ export function App() {
   }
 
   const elegir = (nuevo: Flujo, enDisco: boolean) => {
-    const seguir = () => { enviar({ tipo: 'abrir', flujo: nuevo, enDisco }); setError(''); cerrar() }
+    const seguir = () => { enviar({ tipo: 'abrir', flujo: nuevo, enDisco }); setError(''); setDibujo(undefined); cerrar() }
     if (cambios) setDialogo({ tipo: 'descartar', seguir })
     else seguir()
+  }
+
+  const alDibujar = (despues: Flujo, explicacion: string) => {
+    enviar({ tipo: 'redibujar', flujo: despues })
+    setDibujo({ antes: flujo, despues, explicacion })
+    cerrar()
   }
 
   const alPulsar = useEffectEvent((ev: KeyboardEvent) => {
@@ -74,12 +82,20 @@ export function App() {
         <input className="nombre" aria-label="Nombre del flujo" placeholder="Nombre del flujo" maxLength={80} autoComplete="off" value={flujo.nombre}
           onChange={(ev) => { const nombre = ev.target.value; enviar({ tipo: 'cambiar', cambio: (f) => ({ ...f, nombre }) }) }} />
         <span className={`estado${cambios ? ' pendiente' : ''}`} role="status">{guardando ? 'Guardando…' : cambios ? 'Cambios sin guardar' : editor.enDisco ? 'Guardado' : 'Nuevo, sin guardar'}</span>
-        {ia !== undefined && ia !== false && <span className={`ia${ia ? ' conectada' : ''}`} title="La IA que puede adaptar el código de los nodos">{ia ? `IA: ${ia}` : 'Sin IA conectada'}</span>}
+        {ia !== undefined && ia !== false && <span className={`ia${ia ? ' conectada' : ''}`} title="La IA que dibuja el flujo con tus palabras">{ia ? `IA: ${ia}` : 'Sin IA conectada'}</span>}
         <button type="button" onClick={() => setDialogo({ tipo: 'abrir' })}>Abrir</button>
+        <button type="button" disabled={!ia} title={ia === null ? 'No hay ninguna IA conectada' : 'Describe el flujo o un cambio con tus palabras'} onClick={() => setDialogo({ tipo: 'dibujar' })}>Dibujar con IA</button>
         <button type="button" disabled={guardando} onClick={guardarAqui} title="Ctrl+S">Guardar</button>
         <button type="button" className="principal" disabled={guardando} title="Guarda el flujo y crea su proyecto" onClick={() => void crear()}>Crear código</button>
       </header>
       {error && <div className="aviso-error" role="alert"><span>{error}</span><button type="button" className="cerrar" aria-label="Cerrar el aviso" onClick={() => setError('')}>×</button></div>}
+      {dibujo && (
+        <div className="aviso-ia">
+          <p role="status">{dibujo.explicacion || 'La IA cambió el dibujo.'}</p>
+          <button type="button" onClick={() => { enviar({ tipo: 'redibujar', flujo: dibujo.antes }); setDibujo(undefined) }}>{flujo === dibujo.despues ? 'Deshacer' : 'Deshacer, también lo que cambié después'}</button>
+          <button type="button" className="cerrar" aria-label="Cerrar el aviso" onClick={() => setDibujo(undefined)}>×</button>
+        </div>
+      )}
       <ReactFlowProvider key={editor.apertura}>
         <div className="zona">
           <Paleta editor={editor} enviar={enviar} />
@@ -89,6 +105,7 @@ export function App() {
       </ReactFlowProvider>
       {dialogo?.tipo === 'abrir' && <DialogoAbrir elegir={elegir} cerrar={cerrar} />}
       {dialogo?.tipo === 'descartar' && <DialogoDescartar nombre={flujo.nombre} guardar={guardar} avisar={avisar} seguir={dialogo.seguir} cerrar={cerrar} />}
+      {dialogo?.tipo === 'dibujar' && <DialogoDibujar flujo={flujo} alDibujar={alDibujar} cerrar={cerrar} />}
       {dialogo?.tipo === 'codigo' && <DialogoCodigo flujo={dialogo.flujo} cerrar={cerrar} />}
     </div>
   )

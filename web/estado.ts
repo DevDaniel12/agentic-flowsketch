@@ -10,7 +10,7 @@ export type Editor = {
   /** El flujo tal como se abrió o se guardó por última vez. Si no es el mismo objeto, hay cambios sin guardar. */
   guardado: Flujo
   enDisco: boolean
-  /** Cambia cada vez que se abre un flujo, para que el lienzo empiece de cero. */
+  /** Cambia cada vez que se abre un flujo o se redibuja entero, para que el lienzo empiece de cero. */
   apertura: number
   /** Ids de nodos y conexiones. No chocan: solo los de conexión llevan guion. */
   seleccion: string[]
@@ -23,6 +23,8 @@ export type Editor = {
 export type Accion =
   | { tipo: 'abrir'; flujo: Flujo; enDisco: boolean }
   | { tipo: 'guardado'; flujo: Flujo }
+  /** Cambia el dibujo entero, por la IA o al deshacer lo que hizo. Sigue siendo el mismo flujo. */
+  | { tipo: 'redibujar'; flujo: Flujo }
   | { tipo: 'cambiar'; cambio: (f: Flujo) => Flujo; seleccion?: string[] }
   | { tipo: 'renombrar'; id: string; nombre: string }
   | { tipo: 'nodos'; cambios: NodeChangeset<NodoVista> }
@@ -50,6 +52,7 @@ export function reducir(e: Editor, a: Accion): Editor {
   switch (a.tipo) {
     case 'abrir': return abrir(a.flujo, a.enDisco, e.apertura + 1)
     case 'guardado': return e.flujo.id === a.flujo.id ? { ...e, guardado: a.flujo, enDisco: true } : e
+    case 'redibujar': return e.flujo.id === a.flujo.id ? { ...abrir(a.flujo, e.enDisco, e.apertura + 1), guardado: e.guardado } : e
     case 'cambiar': {
       const s = conFlujo(e, a.cambio(e.flujo))
       return a.seleccion ? { ...s, seleccion: a.seleccion } : s
