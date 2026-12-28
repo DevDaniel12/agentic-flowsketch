@@ -1,6 +1,6 @@
 import type { Tipo } from '../shared/flujo.ts'
 
-const TRAZOS: Record<Tipo, string> = {
+export const TRAZOS: Record<Tipo, string> = {
   inicio: 'M8 5.5v13l10-6.5z',
   prompt: 'M5 6h14M5 11h14M5 16h8',
   modelo: 'M12 3.5l2.1 6.4 6.4 2.1-6.4 2.1L12 20.5l-2.1-6.4L3.5 12l6.4-2.1z',

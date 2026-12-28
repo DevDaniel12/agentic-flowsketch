@@ -4,6 +4,7 @@ import type { Flujo } from '../shared/flujo.ts'
 import { leerOrigen, separarOrigenes, usaDrive } from '../shared/origenes.ts'
 import { abrirFlujo, crearCodigo, dibujarFlujo, listarFlujos, mensajeDe, type Codigo, type Guardado } from './api.ts'
 import { Icono } from './iconos.tsx'
+import { Miniatura } from './Miniatura.tsx'
 
 /** Si se cierra un diálogo mientras espera, lo que llegue después ya no debe cambiar el editor. */
 function useAbierto() {
@@ -33,7 +34,18 @@ function Dialogo({ titulo, cerrar, ancho, children }: { titulo: string; cerrar: 
   )
 }
 
-export function DialogoAbrir({ elegir, cerrar }: { elegir: (f: Flujo, enDisco: boolean) => void; cerrar: () => void }) {
+/** Los seis diseños, por el título de su ejemplo. Los demás ejemplos van aparte. */
+const FORMAS: Record<string, string> = {
+  'Analizar, redactar y revisar un texto': 'Encadenamiento: un paso detrás de otro.',
+  'Ver una idea desde tres puntos de vista a la vez': 'Paralelización: varios pasos a la vez.',
+  'Responder cada mensaje según su tipo': 'Enrutamiento: un camino para cada caso.',
+  'Dividir un trabajo entre varios y juntar los resultados': 'Orquestador: reparte tareas y las junta.',
+  'Escribir y corregir hasta que quede bien': 'Evaluador: repite hasta cumplir lo pedido.',
+  'Asistente que consulta tu correo cuando lo necesita': 'Agente: decide si necesita una herramienta.',
+}
+const MUESTRAS = EJEMPLOS.map((e) => ({ ...e, forma: FORMAS[e.titulo], flujo: e.crear() }))
+
+export function DialogoAbrir({ ia, elegir, describir, cerrar }: { ia: string | null | undefined | false; elegir: (f: Flujo, enDisco: boolean) => void; describir: () => void; cerrar: () => void }) {
   const [guardados, setGuardados] = useState<Guardado[]>()
   const [abriendo, setAbriendo] = useState(false)
   const abierto = useAbierto()
@@ -47,12 +59,27 @@ export function DialogoAbrir({ elegir, cerrar }: { elegir: (f: Flujo, enDisco: b
   return (
     <Dialogo titulo="¿Con qué flujo quieres trabajar?" cerrar={cerrar} ancho>
       {error && <p className="aviso-error" role="alert">{error}</p>}
-      <h3>Empieza uno nuevo</h3>
+      <div className="comienzos">
+        <button type="button" disabled={abriendo || !ia} onClick={describir}>
+          <span className="fila"><Icono tipo="modelo" /></span>
+          <span><strong>Descríbelo con tus palabras</strong><small>{ia ? 'La IA dibuja el flujo y tú lo ajustas.' : ia === undefined ? 'Comprobando si hay una IA conectada…' : 'Necesita una IA conectada.'}</small></span>
+        </button>
+        <button type="button" disabled={abriendo} onClick={() => elegir(vacio(), false)}>
+          <span className="fila"><Icono tipo="inicio" /><Icono tipo="fin" /></span>
+          <span><strong>Flujo en blanco</strong><small>Solo Inicio y Fin. Lo demás lo añades tú.</small></span>
+        </button>
+      </div>
+      <h3>Empieza con una de estas seis formas</h3>
       <div className="tarjetas">
-        {[...EJEMPLOS, { titulo: 'Flujo en blanco', crear: vacio }].map(({ titulo, crear }) => {
-          const tipos = [...new Set(crear().nodos.map((n) => n.tipo))]
-          return <button key={titulo} type="button" disabled={abriendo} onClick={() => elegir(crear(), false)}><span className="fila">{tipos.map((t) => <Icono key={t} tipo={t} />)}</span><strong>{titulo}</strong></button>
-        })}
+        {MUESTRAS.filter((m) => m.forma).map(({ titulo, crear, forma, flujo }) => (
+          <button key={titulo} type="button" disabled={abriendo} onClick={() => elegir(crear(), false)}><Miniatura flujo={flujo} /><span><strong>{titulo}</strong><small>{forma}</small></span></button>
+        ))}
+      </div>
+      <h3>O con un ejemplo que usa documentos, correo o páginas web</h3>
+      <div className="tarjetas">
+        {MUESTRAS.filter((m) => !m.forma).map(({ titulo, crear, flujo }) => (
+          <button key={titulo} type="button" disabled={abriendo} onClick={() => elegir(crear(), false)}><span className="fila">{[...new Set(flujo.nodos.map((n) => n.tipo))].map((t) => <Icono key={t} tipo={t} />)}</span><strong>{titulo}</strong></button>
+        ))}
       </div>
       <h3>Tus flujos guardados</h3>
       {guardados?.length ? <ul className="guardados">{guardados.map((g) => <li key={g.archivo}><button type="button" disabled={abriendo} onClick={() => void abrir(g.archivo)}>{g.nombre.trim() || g.archivo}</button></li>)}</ul>
@@ -87,21 +114,23 @@ function Copiar({ texto, que }: { texto: string; que: string }) {
   return <button type="button" className="copiar" aria-label={`${estado}: ${que}`} onClick={() => navigator.clipboard.writeText(texto).then(() => setEstado('Copiado'), () => setEstado('No se pudo copiar'))}>{estado}</button>
 }
 
-function pasos(f: Flujo, carpeta: string): ReactNode[] {
+type Paso = { texto: ReactNode; orden?: string; que?: string }
+
+function pasos(f: Flujo, carpeta: string): Paso[] {
   const servicios = f.nodos.filter((n) => n.tipo === 'herramienta').map((n) => n.config.servicio)
   const origenes = [...new Set(f.nodos.filter((n) => n.tipo === 'documentos').flatMap((n) => separarOrigenes(String(n.config.origen))))]
-  const google = servicios.includes('gmail') || servicios.includes('drive') || usaDrive(origenes)
   const enProyecto = origenes.filter((o) => { const r = leerOrigen(o); return typeof r !== 'string' && r.tipo === 'carpeta' && !r.absoluta })
   const deFuera = origenes.filter((o) => !enProyecto.includes(o))
+  const google = servicios.includes('gmail') || servicios.includes('drive') || usaDrive(origenes)
   return [
-    <>Abre una terminal en la carpeta: <code>cd "{carpeta}"</code></>,
-    <>Instala lo necesario: <code>npm install</code></>,
-    <>Duplica <code>.env.example</code>, llama <code>.env</code> a la copia y completa ahí tus claves.</>,
-    ...enProyecto.map((c) => <>Pon tus documentos en <code>{c}</code>, dentro de esa carpeta.</>),
-    ...deFuera.map((o) => <>El flujo también leerá <code>{o}</code>. Comprueba que quieres que lo haga.</>),
-    ...(google ? [<>Prepara el acceso a Google como explica el <code>README.md</code> y conecta tu cuenta: <code>npm run google</code></>] : []),
-    ...(servicios.includes('web') ? [<>Ten Google Chrome instalado.</>] : []),
-    <>Ejecuta el flujo: <code>npm start</code></>,
+    { texto: <>Abre una terminal. Copia esta orden, pégala y pulsa Intro para entrar en la carpeta <code>{carpeta.split(/[\\/]/).at(-1)}</code>.</>, orden: `cd "${carpeta}"`, que: 'orden para entrar en la carpeta' },
+    { texto: <>Instala lo necesario: <code>npm install</code></>, orden: 'npm install' },
+    { texto: <>Duplica <code>.env.example</code>, llama <code>.env</code> a la copia y completa ahí tus claves.</> },
+    ...enProyecto.map((c) => ({ texto: <>Pon tus documentos en <code>{c}</code>, dentro de esa carpeta.</> })),
+    ...deFuera.map((o) => ({ texto: <>El flujo también leerá <code>{o}</code>. Comprueba que quieres que lo haga.</> })),
+    ...(google ? [{ texto: <>Prepara el acceso a Google como explica el <code>README.md</code> y conecta tu cuenta: <code>npm run google</code></>, orden: 'npm run google' }] : []),
+    ...(servicios.includes('web') ? [{ texto: <>Ten Google Chrome instalado.</> }] : []),
+    { texto: <>Ejecuta el flujo: <code>npm start</code></>, orden: 'npm start' },
   ]
 }
 
@@ -195,12 +224,17 @@ export function DialogoCodigo({ flujo, cerrar }: { flujo: Flujo; cerrar: () => v
   return (
     <Dialogo titulo="Código creado" cerrar={cerrar}>
       {resultado.resumen && <p>{resultado.resumen}</p>}
-      <h3>Carpeta del proyecto</h3>
-      <div className="ruta"><code>{resultado.carpeta}</code><Copiar texto={resultado.carpeta} que="carpeta" /></div>
-      <h3>Pasos siguientes</h3>
-      <ol>{pasos(flujo, resultado.carpeta).map((p, i) => <li key={i}>{p}</li>)}</ol>
-      <div className="fila-titulo"><h3>Código del flujo <code>src/grafo.ts</code></h3><Copiar texto={resultado.codigo} que="código" /></div>
-      <pre tabIndex={0} aria-label="Código del flujo">{resultado.codigo}</pre>
+      <h3>Qué hacer ahora</h3>
+      <ol className="pasos">{pasos(flujo, resultado.carpeta).map(({ texto, orden, que = orden }, i) => <li key={i}><div><span>{texto}</span>{orden && <Copiar texto={orden} que={que!} />}</div></li>)}</ol>
+      <details>
+        <summary>Ver dónde está la carpeta</summary>
+        <div className="ruta"><code>{resultado.carpeta}</code><Copiar texto={resultado.carpeta} que="carpeta" /></div>
+      </details>
+      <details>
+        <summary>Ver el código del flujo</summary>
+        <div className="ruta"><code>src/grafo.ts</code><Copiar texto={resultado.codigo} que="código" /></div>
+        <pre tabIndex={0} aria-label="Código del flujo">{resultado.codigo}</pre>
+      </details>
       <div className="acciones"><button type="button" className="principal" onClick={cerrar}>Listo</button></div>
     </Dialogo>
   )

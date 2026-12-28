@@ -149,20 +149,31 @@ function CampoNombre({ nodo, nodos, enviar }: { nodo: Nodo; nodos: Nodo[]; envia
 function CampoNodo({ campo: c, valor, poner, datos }: { campo: Campo; valor: Valor; poner: (v: Valor) => void; datos: [string, string][] }) {
   const id = useId()
   const area = useRef<HTMLTextAreaElement>(null)
+  const [insertando, setInsertando] = useState(false)
   // Un número a medio escribir no entra en el flujo: así siempre se puede guardar.
   const [borrador, setBorrador] = useState<string>()
+  const conDatos = c.plantilla && c.tipo === 'parrafo'
   const comun = { id, 'aria-describedby': c.ayuda ? `${id}-ayuda` : undefined }
   const insertar = (dato: string) => {
     const { selectionStart: a, selectionEnd: b } = area.current!
     const t = `{{${dato}}}`
     poner(`${String(valor).slice(0, a)}${t}${String(valor).slice(b)}`)
+    setInsertando(false)
     requestAnimationFrame(() => { area.current?.focus(); area.current?.setSelectionRange(a + t.length, a + t.length) })
   }
   const valido = (t: string) => t.trim() !== '' && Number.isInteger(Number(t)) && Number(t) >= (c.min ?? -Infinity) && Number(t) <= (c.max ?? Infinity)
   const malo = borrador !== undefined && !valido(borrador)
   return (
     <div className="campo">
-      <label htmlFor={id}>{c.etiqueta} {c.opcional && <em>opcional</em>}</label>
+      <div className="campo-cabeza">
+        <label htmlFor={id}>{c.etiqueta} {c.opcional && <em>opcional</em>}</label>
+        {conDatos && <button type="button" className="insertar" aria-label={`Insertar dato en ${c.etiqueta}`} aria-expanded={insertando} aria-controls={`${id}-datos`} onClick={() => setInsertando(!insertando)}>Insertar dato</button>}
+      </div>
+      {conDatos && (
+        <div className="datos" id={`${id}-datos`} role="group" aria-label={`Datos para ${c.etiqueta}`} hidden={!insertando}>
+          {datos.map(([dato, texto]) => <button key={dato} type="button" title={`{{${dato}}}`} onClick={() => insertar(dato)}>{texto}</button>)}
+        </div>
+      )}
       {c.tipo === 'opcion' && <select {...comun} value={valor} onChange={(ev) => poner(ev.target.value)}>{c.opciones?.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>}
       {c.tipo === 'texto' && <input {...comun} value={valor} placeholder={c.clave === 'modelo' ? 'Escribe el identificador' : undefined} maxLength={20_000} autoComplete="off" onChange={(ev) => poner(ev.target.value)} />}
       {c.tipo === 'parrafo' && <textarea {...comun} ref={area} rows={4} value={valor} maxLength={20_000} onChange={(ev) => poner(ev.target.value)} />}
@@ -170,12 +181,6 @@ function CampoNodo({ campo: c, valor, poner, datos }: { campo: Campo; valor: Val
         onChange={(ev) => { setBorrador(ev.target.value); if (valido(ev.target.value)) poner(Number(ev.target.value)) }} onBlur={() => setBorrador(undefined)} />}
       {malo && <small className="error" role="alert">Escribe un número entero entre {c.min} y {c.max}. Se conserva {valor}.</small>}
       {c.ayuda && <small id={`${id}-ayuda`}>{c.ayuda}</small>}
-      {c.plantilla && c.tipo === 'parrafo' && (
-        <div className="datos" role="group" aria-label={`Insertar un dato en ${c.etiqueta}`}>
-          <small>Insertar:</small>
-          {datos.map(([dato, texto]) => <button key={dato} type="button" title={`{{${dato}}}`} onClick={() => insertar(dato)}>{texto}</button>)}
-        </div>
-      )}
     </div>
   )
 }

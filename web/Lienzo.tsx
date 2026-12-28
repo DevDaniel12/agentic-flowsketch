@@ -1,5 +1,5 @@
-import { Background, BaseEdge, ConnectionLineType, ConnectionMode, Controls, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, useReactFlow, type AriaLabelConfig, type Edge, type EdgeProps, type NodeProps } from '@xyflow/react'
-import { memo, useMemo, type Dispatch, type DragEvent } from 'react'
+import { Background, BaseEdge, ConnectionLineType, ConnectionMode, Controls, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, useNodesInitialized, useReactFlow, useViewportStore, type AriaLabelConfig, type Edge, type EdgeProps, type NodeProps } from '@xyflow/react'
+import { Fragment, memo, useEffect, useId, useMemo, useState, type CSSProperties, type Dispatch, type DragEvent } from 'react'
 import { camposVisibles, LADOS, NOMBRES_TIPO, salidasDe, separarRutas, TIPOS, type Lado, type Nodo, type Tipo } from '../shared/flujo.ts'
 import { separarOrigenes } from '../shared/origenes.ts'
 import { nodoNuevo, puedeConectar, type Accion, type Editor, type NodoVista } from './estado.ts'
@@ -33,6 +33,10 @@ const NodoLienzo = memo(function NodoLienzo({ data: n }: NodeProps<NodoVista>) {
         </div>
       </div>
       {falta ? <p className="falta">Falta la carpeta o el enlace</p> : <p>{detalle(n)}</p>}
+      <div className="nodo-lejos" aria-hidden="true">
+        <Icono tipo={n.tipo} />
+        <div><strong>{n.nombre || 'Sin nombre'}</strong>{falta && <span className="falta">Falta carpeta</span>}</div>
+      </div>
     </div>
   )
 })
@@ -63,12 +67,28 @@ const TEXTOS: Partial<AriaLabelConfig> = {
   'handle.ariaLabel': 'Punto de conexión',
 }
 const BORRAR = ['Delete', 'Backspace']
-const VISTA = { maxZoom: 1, padding: '44px' } as const
+const MARGEN = 44
+const VISTA = { maxZoom: 1, padding: `${MARGEN}px` } as const
+/** Al abrir un flujo no se aleja más: por debajo, los nombres no se leen. */
+const VISTA_INICIAL = { ...VISTA, minZoom: 0.5 } as const
+/** Por debajo de esta escala, cada nodo muestra solo su icono y su nombre, más grandes. */
+const LEJOS = 0.85
 const ARRASTRE = 'application/x-flowsketch'
 
 export function Lienzo({ editor, enviar, bloqueado }: { editor: Editor; enviar: Dispatch<Accion>; bloqueado: boolean }) {
   const { flujo, seleccion, medidas, arrastre } = editor
-  const { screenToFlowPosition } = useReactFlow()
+  const { screenToFlowPosition, getViewport, setViewport } = useReactFlow()
+  // A saltos, para no volver a dibujar con cada movimiento de la rueda.
+  const escala = useViewportStore((s) => (s.transform[2] < LEJOS ? Math.max(0.2, Math.round(s.transform[2] * 20) / 20) : 1))
+  const listo = useNodesInitialized()
+  useEffect(() => {
+    // Un flujo que no cabe queda centrado y con el principio fuera. Se empieza por el principio.
+    if (!listo) return
+    const { x, y, zoom } = getViewport()
+    const inicio = (eje: 'x' | 'y') => MARGEN - Math.min(...flujo.nodos.map((n) => n[eje])) * zoom
+    if (inicio('x') > x + 1 || inicio('y') > y + 1) void setViewport({ x: Math.max(x, inicio('x')), y: Math.max(y, inicio('y')), zoom })
+    // Solo al abrir: después manda quien mueve el lienzo.
+  }, [listo])
   const nodos = useMemo(() => flujo.nodos.map((n): NodoVista => ({
     id: n.id, type: 'nodo', data: n, position: arrastre[n.id] ?? { x: n.x, y: n.y }, dragging: n.id in arrastre,
     measured: medidas[n.id], selected: seleccion.includes(n.id), ariaLabel: `${TIPOS[n.tipo].etiqueta}: ${n.nombre}`,
@@ -103,7 +123,7 @@ export function Lienzo({ editor, enviar, bloqueado }: { editor: Editor; enviar: 
   }
 
   return (
-    <main className="lienzo" aria-label="Lienzo del flujo">
+    <main className={`lienzo${escala < 1 ? ' lejos' : ''}`} style={{ '--letra': `${Math.min(23, 14 / escala)}px` } as CSSProperties} aria-label="Lienzo del flujo">
       <ReactFlow
         nodes={nodos} edges={conexiones} nodeTypes={TIPOS_NODO} edgeTypes={TIPOS_LINEA} ariaLabelConfig={TEXTOS}
         onNodesChange={(cambios) => enviar({ tipo: 'nodos', cambios })}
@@ -111,7 +131,7 @@ export function Lienzo({ editor, enviar, bloqueado }: { editor: Editor; enviar: 
         onConnect={(conexion) => enviar({ tipo: 'conectar', conexion })} onReconnect={({ id }, conexion) => enviar({ tipo: 'conectar', conexion, id })}
         isValidConnection={(c) => puedeConectar(flujo, c)} connectionRadius={40} reconnectRadius={14}
         connectionMode={ConnectionMode.Loose} connectionLineType={ConnectionLineType.SmoothStep}
-        deleteKeyCode={bloqueado ? null : BORRAR} fitView fitViewOptions={VISTA} minZoom={0.2} maxZoom={1.6}
+        deleteKeyCode={bloqueado ? null : BORRAR} fitView fitViewOptions={VISTA_INICIAL} minZoom={0.2} maxZoom={1.6}
         onDragOver={(ev) => { if (ev.dataTransfer.types.includes(ARRASTRE)) ev.preventDefault() }} onDrop={soltar}
       >
         <Background gap={22} size={1.5} />
@@ -122,8 +142,20 @@ export function Lienzo({ editor, enviar, bloqueado }: { editor: Editor; enviar: 
   )
 }
 
+const GRUPOS = ['Empezar y terminar', 'Trabajar', 'Decidir', 'Repartir y juntar'] as const
+const GRUPO: Record<Tipo, (typeof GRUPOS)[number]> = {
+  inicio: 'Empezar y terminar', fin: 'Empezar y terminar',
+  prompt: 'Trabajar', modelo: 'Trabajar', documentos: 'Trabajar', herramienta: 'Trabajar',
+  condicion: 'Decidir', rutas: 'Decidir', evaluador: 'Decidir', aprobacion: 'Decidir',
+  orquestador: 'Repartir y juntar', unir: 'Repartir y juntar',
+}
+
 export function Paleta({ editor: { flujo }, enviar }: { editor: Editor; enviar: Dispatch<Accion> }) {
+  const id = useId()
   const { screenToFlowPosition } = useReactFlow()
+  const [mirado, setMirado] = useState<Tipo>()
+  const hayInicio = flujo.nodos.some((n) => n.tipo === 'inicio')
+  const explicar = (tipo: Tipo) => (tipo === 'inicio' && hayInicio ? 'El flujo ya tiene un Inicio, y solo puede haber uno.' : `${TIPOS[tipo].resumen}.`)
   const agregar = (tipo: Tipo) => {
     const r = document.querySelector('.lienzo')!.getBoundingClientRect()
     const p = screenToFlowPosition({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
@@ -133,17 +165,27 @@ export function Paleta({ editor: { flujo }, enviar }: { editor: Editor; enviar: 
   return (
     <nav className="paleta" aria-label="Añadir nodos">
       <h2>Añadir</h2>
-      {NOMBRES_TIPO.map((tipo) => {
-        const sobra = tipo === 'inicio' && flujo.nodos.some((n) => n.tipo === 'inicio')
-        const { etiqueta, resumen } = TIPOS[tipo]
-        return (
-          <button key={tipo} type="button" disabled={sobra} draggable={!sobra} title={sobra ? 'El flujo ya tiene un Inicio' : resumen} aria-label={etiqueta}
-            onClick={() => agregar(tipo)} onDragStart={(ev) => { ev.dataTransfer.setData(ARRASTRE, tipo); ev.dataTransfer.effectAllowed = 'move' }}>
-            <Icono tipo={tipo} />
-            <span><strong>{etiqueta}</strong><small>{resumen}</small></span>
-          </button>
-        )
-      })}
+      {GRUPOS.map((grupo, i) => (
+        <div key={grupo} className="grupo" role="group" aria-labelledby={`${id}-${i}`}>
+          <h3 id={`${id}-${i}`}>{grupo}</h3>
+          {NOMBRES_TIPO.filter((tipo) => GRUPO[tipo] === grupo).map((tipo) => {
+            const sobra = tipo === 'inicio' && hayInicio
+            return (
+              <Fragment key={tipo}>
+                {/* `aria-disabled` y no `disabled`: así se puede llegar a él y leer por qué no se puede usar. */}
+                <button type="button" aria-disabled={sobra} draggable={!sobra} aria-label={TIPOS[tipo].etiqueta} aria-describedby={`${id}-${tipo}`}
+                  onMouseEnter={() => setMirado(tipo)} onMouseLeave={() => setMirado(undefined)} onFocus={() => setMirado(tipo)} onBlur={() => setMirado(undefined)}
+                  onClick={() => { if (!sobra) agregar(tipo) }} onDragStart={(ev) => { ev.dataTransfer.setData(ARRASTRE, tipo); ev.dataTransfer.effectAllowed = 'move' }}>
+                  <Icono tipo={tipo} />
+                  <strong>{TIPOS[tipo].etiqueta}</strong>
+                </button>
+                <span id={`${id}-${tipo}`} hidden>{explicar(tipo)}</span>
+              </Fragment>
+            )
+          })}
+        </div>
+      ))}
+      <p className={`explica${mirado ? '' : ' en-espera'}`} aria-hidden="true">{mirado ? <><strong>{TIPOS[mirado].etiqueta}.</strong> {explicar(mirado)}</> : 'Pulsa uno para añadirlo o arrástralo al lienzo.'}</p>
     </nav>
   )
 }
