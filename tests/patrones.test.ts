@@ -185,6 +185,17 @@ test('los seis diseños se ejecutan', { concurrency: 4 }, async (t) => {
       assert.match(r.llamadas[5]!.todo, /Encontrado en el correo:\\nA las DIEZ/)
       assert.match(r.final, /\nEs el martes a las diez$/)
     }),
+    t.test('un evaluador que nunca aprueba llega a su límite y entrega la última versión', async () => {
+      const no = (veces: number) => Array(veces).fill('{"cumple": false, "comentarios": "mal"}')
+      const largo = await ejecutar(dibujo('inicio > p1\np1 > p2\np2 > p3\np3 > p4\np4 > p5\np5 > p6\np6 > p7\np7 > p8\np8 > e1\ne1:no > p1\ne1:si > fin', { p1: { texto: 'V' }, e1: { intentos: 10 } }), [{ si: 'Evalúas', dice: no(11) }])
+      assert.equal(largo.codigo, 0, largo.salida)
+      assert.match(largo.final, /Se sigue con la última versión\.\n\nV\+p2\+p3\+p4\+p5\+p6\+p7\+p8$/)
+      // Cada corrección del segundo repite todas las del primero: 7 × 7 revisiones de E1 y 7 de E2.
+      const doble = await ejecutar(dibujo('inicio > p1\np1 > e1\ne1:no > p1\ne1:si > e2\ne2:no > p1\ne2:si > fin', { p1: { texto: 'V' }, e1: { intentos: 6 }, e2: { intentos: 6 } }), [{ si: 'Evalúas', dice: no(56) }])
+      assert.equal(doble.codigo, 0, doble.salida)
+      assert.equal(doble.llamadas.length, 56)
+      assert.match(doble.final, /\nV$/)
+    }),
     t.test('una vuelta sin fin da un mensaje claro', async () => {
       const r = await ejecutar(dibujo('inicio > p1\np1 > c1\nc1:si > fin\nc1:no > p1', { c1: { valor: 'nunca' }, p1: { texto: 'igual' } }), [])
       assert.equal(r.codigo, 1)
@@ -259,6 +270,10 @@ test('Unir espera a los caminos que van a llegar y se ejecuta una vez', async (t
     const doble = await correr(dibujo('inicio > p0\np0 > p1 p2\np1 > u1\np2 > p3 p4\np3 > u1\np4 > u2\nu1 > u2\nu2 > c1\nc1:no > p0\nc1:si > fin', { p0: { texto: '{{P0}}i' }, p4: { texto: '{{P0}}' }, c1: { valor: '\niii' } }))
     assert.deepEqual(['p0', 'u1', 'u2'].map((id) => veces(doble.hechos, id)), [3, 3, 3])
   })
+  await t.test('dos Unir a la vez dentro de un bucle', async () => {
+    const r = await correr(dibujo('inicio > p0\np0 > p1 p2 p3 p4\np1 > u1\np2 > u1\np3 > u2\np4 > u2\nu1 > u3\nu2 > u3\nu3 > c1\nc1:no > p0\nc1:si > fin', { p0: { texto: '{{P0}}i' }, p1: { texto: '{{P0}}' }, c1: { valor: 'P1:\niii' } }))
+    assert.deepEqual(['p0', 'p1', 'p2', 'p3', 'p4', 'u1', 'u2', 'u3'].map((id) => veces(r.hechos, id)), Array(8).fill(3))
+  })
   await t.test('un camino que da vueltas antes de llegar', async () => {
     const r = await correr(dibujo('inicio > p1 p2\np1 > c1\nc1:no > p1\nc1:si > u1\np2 > u1\nu1 > fin', { c1: { valor: 'p1+p1+p1' } }))
     assert.equal(r.final, 'P1:\nhola+p1+p1+p1\n\nP2:\nhola+p2')
@@ -285,6 +300,9 @@ test('revisarFlujo rechaza lo que no se puede garantizar', () => {
     ['juntarse en un nodo normal', 'inicio > p1 p2\np1 > p3\np2 > p3\np3 > p4\np4 > fin', [/^p3: .*se ejecutaría dos veces.*usa un nodo Unir/]],
     ['juntarse en un Fin', 'inicio > p1 p2\np1 > fin\np2 > fin', [/^fin: .*dos veces.*nodo Unir/]],
     ['un bucle que deja un camino suelto', 'inicio > p1\np1 > fin2 c1\nc1:no > p1\nc1:si > fin', [/^fin2: .*dos veces/]],
+    ['repetirse sin dar la vuelta a un bucle', 'inicio > p1 p2\np1 > u1\nu1 > p2\np2 > c1\nc1:no > u1\nc1:si > u2\nu2 > fin', [/^p2: .*dos veces/]],
+    ['un Unir con resultados de otra vuelta', 'inicio > p0\np0 > p1 p2 p3\np1 > u1\np3 > u1\np2 > u2\nu1 > c1\nc1:si > u2\nc1:no > p0\nu2 > c2\nc2:si > fin\nc2:no > p0', [/^p2: .*dos veces/]],
+    ['más correcciones de las que caben', 'inicio > p1\np1 > e1\ne1:no > p1\ne1:si > e2\ne2:no > p1\ne2:si > e3\ne3:no > p1\ne3:si > fin', [/^e2: .*más de 1000 pasos\. Baja «Correcciones como máximo» en «E2»/], { e1: { intentos: 9 }, e2: { intentos: 10 }, e3: { intentos: 9 } }],
     ['una salida de condición con dos conexiones', 'inicio > c1\nc1:si > fin fin2\nc1:no > fin3', [/^c1: Deja una sola conexión en la salida «Sí»/]],
     ['un trabajador sin Unir', 'inicio > o1\no1 > p1 p2\np1 > u1\np2 > fin2\nu1 > fin', [/^p2: .*directamente a un nodo Unir/]],
     ['un trabajador que sigue por otro nodo', 'inicio > o1\no1 > p1\np1 > p2\np2 > u1\nu1 > fin', [/^p1: .*directamente a un nodo Unir/]],

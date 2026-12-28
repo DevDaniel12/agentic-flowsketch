@@ -1,7 +1,7 @@
 // Convierte un flujo revisado en los archivos de un proyecto LangGraph.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { analizarCaminos, Aviso, revisarFlujo, salidasDe, separarRutas, traducirReferencias, nombreArchivo, type Flujo, type Nodo } from '../shared/flujo.ts'
+import { analizarCaminos, Aviso, limitePasos, revisarFlujo, salidasDe, separarRutas, traducirReferencias, nombreArchivo, type Flujo, type Nodo } from '../shared/flujo.ts'
 import { separarOrigenes } from '../shared/origenes.ts'
 
 export const RAIZ = path.resolve(import.meta.dirname, '..')
@@ -112,6 +112,8 @@ export function crearGrafo(f: Flujo, propias: Record<string, string> = {}): stri
 ${importa.join('\n')}
 
 export const PREGUNTA = ${s(inicio.config.pregunta)}
+// Si da más pasos, se supone que da vueltas sin fin.
+export const MAX_PASOS = ${limitePasos(f)}
 
 ${f.nodos.map((n) => `// Nodo: ${comentario(n.nombre)}\n${Object.hasOwn(propias, n.id) ? propias[n.id] : funcionDe(n, f)}`).join('\n\n')}
 

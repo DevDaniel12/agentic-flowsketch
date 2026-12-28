@@ -3,9 +3,7 @@ import { createInterface } from 'node:readline'
 import { Command, GraphRecursionError, INTERRUPT, isInterrupted } from '@langchain/langgraph'
 import type { Peticion } from './lib/aprobacion.ts'
 import { resultadoFinal } from './lib/estado.ts'
-import { cerrar, grafo, PREGUNTA } from './grafo.ts'
-
-const MAX_PASOS = 100
+import { cerrar, grafo, MAX_PASOS, PREGUNTA } from './grafo.ts'
 
 // Un correo o una página no puede usar códigos de terminal para ocultar lo que se aprueba.
 const limpio = (t: string) => t.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')

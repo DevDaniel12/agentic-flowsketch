@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { EJEMPLOS, vacio } from '../shared/ejemplos.ts'
-import { Aviso, leerFlujo, nombreArchivo, revisarFlujo, TIPOS, traducirReferencias, type Flujo } from '../shared/flujo.ts'
+import { Aviso, leerFlujo, nombreArchivo, renovarNombres, revisarFlujo, TIPOS, traducirReferencias, type Flujo } from '../shared/flujo.ts'
 
 type Suelto = Record<string, any>
 const copia = (f: Flujo = EJEMPLOS[0]!.crear()): Suelto => JSON.parse(JSON.stringify(f))
@@ -86,6 +86,23 @@ test('la carpeta de documentos no puede salir del proyecto', () => {
     f.nodos.find((n) => n.id === 'buscar')!.config.origen = carpeta
     assert.deepEqual(revisarFlujo(f), [])
   }
+})
+
+test('un flujo antiguo con un nodo «Tarea» se abre con otro nombre y sus referencias lo siguen', () => {
+  const nodo = (id: string, tipo: string, nombre: string, config = {}) => ({ id, tipo, nombre, x: 0, y: 0, config, notas: '' })
+  const viejo = (...mas: ReturnType<typeof nodo>[]) => leerFlujo({
+    id: 'viejo', nombre: 'Viejo', nodos: [nodo('inicio', 'inicio', 'Inicio'), nodo('a', 'prompt', 'Tarea', { texto: 'x' }), nodo('b', 'prompt', 'Dos', { texto: '{{ TAREA }} {{tarea}} {{Inicio}}' }), nodo('fin', 'fin', 'Fin'), ...mas],
+    conexiones: [{ desde: 'inicio', salida: 'salida', hasta: 'a' }, { desde: 'a', salida: 'salida', hasta: 'b' }, { desde: 'b', salida: 'salida', hasta: 'fin' }],
+  })
+  assert.equal(revisarFlujo(viejo()).length, 2)
+  const f = renovarNombres(viejo())
+  assert.deepEqual(revisarFlujo(f), [])
+  assert.deepEqual([f.nodos[1]!.nombre, f.nodos[2]!.config.texto], ['Tarea 1', '{{Tarea 1}} {{Tarea 1}} {{Inicio}}'])
+  assert.equal(renovarNombres(f), f)
+  assert.equal(renovarNombres(viejo(nodo('c', 'prompt', 'tarea 1'))).nodos[1]!.nombre, 'Tarea 2')
+  // Con un orquestador, {{tarea}} es la que él reparte.
+  const nuevo = viejo(nodo('o', 'orquestador', 'Jefe'))
+  assert.equal(renovarNombres(nuevo), nuevo)
 })
 
 test('las referencias admiten espacios y mayúsculas, y señalan las que no existen', () => {

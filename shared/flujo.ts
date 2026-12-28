@@ -282,46 +282,86 @@ function recorrido(f: Flujo): { orden: string[]; vueltas: Set<Conexion> } {
   return { orden, vueltas }
 }
 
+/** Para cada nodo, a cuáles se llega desde él. */
+function alcances(f: Flujo): Map<string, Set<string>> {
+  const siguientes = new Map(f.nodos.map((n) => [n.id, f.conexiones.filter((c) => c.desde === n.id).map((c) => c.hasta)]))
+  return new Map(f.nodos.map((n) => [n.id, recorrer(siguientes.get(n.id)!, (id) => siguientes.get(id)!)]))
+}
+
 /**
  * Qué nodos pueden estar en marcha a la vez, sin suponer cuánto tarda cada uno.
- * - `aLaVez`: para cada nodo, los que pueden coincidir con él. Un nodo coincide consigo mismo si se ejecutaría dos veces.
+ * - `aLaVez`: para cada nodo, los que pueden coincidir con él.
+ * - `dobles`: los nodos que ejecutarían dos caminos distintos, a la vez o uno después de otro.
  * - `esperas`: para cada Unir, los nodos donde puede haber un camino que todavía va a llegar.
  * - `alcanza`: para cada nodo, a cuáles se llega desde él.
  */
-export function analizarCaminos(f: Flujo): { aLaVez: Map<string, Set<string>>; esperas: Map<string, string[]>; alcanza: Map<string, Set<string>> } {
+export function analizarCaminos(f: Flujo): { aLaVez: Map<string, Set<string>>; dobles: Set<string>; esperas: Map<string, string[]>; alcanza: Map<string, Set<string>> } {
   const nodos = new Map(f.nodos.map((n) => [n.id, n]))
   const { orden, vueltas } = recorrido(f)
   const siguientes = new Map(f.nodos.map((n) => [n.id, f.conexiones.filter((c) => c.desde === n.id)]))
-  const llegar = (id: string, conexiones: (id: string) => Conexion[]) => recorrer(conexiones(id).map((c) => c.hasta), (x) => conexiones(x).map((c) => c.hasta))
-  const alcanza = new Map(f.nodos.map((n) => [n.id, llegar(n.id, (id) => siguientes.get(id)!)]))
+  const alcanza = alcances(f)
   // Una vuelta de bucle regresa a un nodo por el que ya se pasó siempre. Si se podía llegar sin pasar por él, no es una vuelta.
   const inicios = f.nodos.filter((n) => n.tipo === 'inicio').map((n) => n.id)
   const bucle = new Set([...vueltas].filter((c) => !recorrer(inicios.filter((id) => id !== c.hasta), (id) => siguientes.get(id)!.map((x) => x.hasta).filter((h) => h !== c.hasta)).has(c.desde)))
-  const adelante = new Map(f.nodos.map((n) => [n.id, llegar(n.id, (id) => siguientes.get(id)!.filter((c) => !bucle.has(c)))]))
   const esUnir = (id: string) => nodos.get(id)!.tipo === 'unir'
-  // Si dos Unir coinciden dentro de un bucle, el de delante no hace esperar al de atrás: solo volvería a él en otra vuelta.
-  const retiene = (id: string, unir: string) => id !== unir && alcanza.get(id)!.has(unir) && !(esUnir(id) && adelante.get(unir)!.has(id) && !adelante.get(id)!.has(unir))
+  // Un camino no puede dar él solo otra vuelta al bucle donde está el Unir: antes tiene que pasar por él. Esas conexiones no cuentan para saber quién va a llegar.
+  const dentro = (c: Conexion, id: string) => id === c.hasta || recorrer([c.desde], (x) => (x === c.hasta ? [] : f.conexiones.filter((y) => y.hasta === x).map((y) => y.desde))).has(id)
+  const llegan = new Map(f.nodos.filter((n) => n.tipo === 'unir').map((n) => {
+    const validas = f.conexiones.filter((c) => !(bucle.has(c) && dentro(c, n.id)))
+    return [n.id, recorrer([n.id], (id) => validas.filter((c) => c.hasta === id).map((c) => c.desde))]
+  }))
+  const retiene = (id: string, unir: string) => id !== unir && llegan.get(unir)!.has(id)
 
   const aLaVez = new Map(f.nodos.map((n) => [n.id, new Set<string>()]))
-  const pares: [string, string][] = []
-  const anotar = (a: string, b: string) => {
-    if ((a === b && esUnir(a)) || aLaVez.get(a)!.has(b)) return
-    aLaVez.get(a)!.add(b)
-    aLaVez.get(b)!.add(a)
-    pares.push([a, b])
+  const dobles = new Set<string>()
+  // Dos caminos separados: dónde está cada uno y un nodo por el que ya pasó el primero. Si el segundo llega a ese nodo, se ejecuta dos veces.
+  const casos: [visto: string, uno: string, otro: string][] = []
+  const vistos = new Set<string>()
+  const anotar = (visto: string, uno: string, otro: string) => {
+    if (uno === otro && esUnir(uno)) return
+    aLaVez.get(uno)!.add(otro)
+    aLaVez.get(otro)!.add(uno)
+    if (visto === otro) dobles.add(otro)
+    // Si ya se sabe que se repite, basta con seguir a cada pareja una vez.
+    if (dobles.has(visto) && visto !== uno) return
+    const clave = `${visto} ${uno} ${otro}`
+    if (!vistos.has(clave)) { vistos.add(clave); casos.push([visto, uno, otro]) }
   }
   for (const id of orden) {
     const n = nodos.get(id)!
     const repite = n.tipo === 'orquestador'
     // Un orquestador con una sola tarea no pone a nadie a trabajar a la vez.
     const juntos = repite && n.config.maximo === 1 ? [] : siguientes.get(id)!.filter((c) => admiteVarias(c.salida)).map((c) => c.hasta)
-    juntos.forEach((a, i) => juntos.slice(repite ? i : i + 1).forEach((b) => anotar(a, b)))
+    juntos.forEach((a, i) => juntos.slice(repite ? i : i + 1).forEach((b) => { anotar(a, a, b); anotar(b, b, a) }))
   }
-  for (const [a, b] of pares) for (const [mueve, queda] of [[a, b], [b, a]] as const) {
-    if (!esUnir(mueve) || !retiene(queda, mueve)) for (const c of siguientes.get(mueve)!) anotar(c.hasta, queda)
+  for (const [visto, uno, otro] of casos) {
+    if (!esUnir(uno) || !retiene(otro, uno)) for (const c of siguientes.get(uno)!) { anotar(visto, c.hasta, otro); anotar(c.hasta, c.hasta, otro) }
+    if (!esUnir(otro) || !retiene(uno, otro)) for (const c of siguientes.get(otro)!) anotar(visto, uno, c.hasta)
   }
   const esperas = new Map(f.nodos.filter((n) => n.tipo === 'unir').map((n) => [n.id, [...aLaVez.get(n.id)!].filter((id) => retiene(id, n.id))]))
-  return { aLaVez, esperas, alcanza }
+  return { aLaVez, dobles, esperas, alcanza }
+}
+
+const PASOS = 100
+const MAX_CORRECCIONES = 1000
+
+/**
+ * Cuántos pasos puede dar el flujo antes de suponer que da vueltas sin fin. A los de siempre se suman los que necesitan los
+ * evaluadores para gastar todas sus correcciones. Si un bucle está dentro de otro, cada vuelta de fuera repite todas las de dentro.
+ */
+export function limitePasos(f: Flujo): number {
+  const alcanza = alcances(f)
+  const juntos = (a: string, b: string) => alcanza.get(a)!.has(b) && alcanza.get(b)!.has(a)
+  const corrigen = f.nodos.filter((n) => n.tipo === 'evaluador' && f.conexiones.some((c) => c.desde === n.id && c.salida === 'no' && juntos(n.id, c.hasta)))
+  let pasos = PASOS
+  corrigen.forEach((e, i) => {
+    // Los evaluadores de un mismo grupo de bucles se cuentan juntos, con el primero de ellos.
+    const grupo = corrigen.filter((x) => juntos(x.id, e.id))
+    if (corrigen.indexOf(grupo[0]!) < i) return
+    const nodos = f.nodos.filter((n) => juntos(n.id, e.id)).length
+    pasos += nodos * grupo.reduce((total, x) => total * (Number(x.config.intentos) + 1), 1)
+  })
+  return pasos
 }
 
 /** Los diseños que se ejecutarían mal: nodos repetidos, esperas sin fin, tareas sin recoger y datos que aún no existen. */
@@ -329,7 +369,7 @@ function revisarCaminos(f: Flujo): Problema[] {
   const p: Problema[] = []
   const nodos = new Map(f.nodos.map((n) => [n.id, n]))
   const nombre = (id: string) => `«${nodos.get(id)!.nombre}»`
-  const { aLaVez, esperas, alcanza } = analizarCaminos(f)
+  const { aLaVez, dobles, esperas, alcanza } = analizarCaminos(f)
   const entradas = (id: string) => f.conexiones.filter((c) => c.hasta === id)
   const trabaja = new Set(f.conexiones.filter((c) => nodos.get(c.desde)!.tipo === 'orquestador').map((c) => c.hasta))
 
@@ -341,10 +381,10 @@ function revisarCaminos(f: Flujo): Problema[] {
     if (entradas(id).some((c) => nodos.get(c.desde)!.tipo !== 'orquestador')) p.push({ nodo: id, mensaje: `${nombre(id)} recibe tareas de ${jefe}: quita sus otras conexiones de entrada.` })
   }
 
-  const dobles = f.nodos.map((n) => n.id).filter((id) => aLaVez.get(id)!.has(id))
   // Lo que va detrás de un nodo repetido también se repite: basta con señalar el primero.
-  const primeros = dobles.filter((id) => entradas(id).some((c) => !dobles.includes(c.desde) && aLaVez.get(id)!.has(c.desde)))
-  for (const id of primeros.length || p.length ? primeros : dobles) if (!trabaja.has(id)) p.push({ nodo: id, mensaje: `${nombre(id)} se ejecutaría dos veces, porque le llegan caminos que trabajan a la vez. Antes de él, usa un nodo Unir.` })
+  const repetidos = f.nodos.map((n) => n.id).filter((id) => dobles.has(id))
+  const primeros = repetidos.filter((id) => entradas(id).some((c) => !dobles.has(c.desde) && aLaVez.get(id)!.has(c.desde)))
+  for (const id of primeros.length || p.length ? primeros : repetidos) if (!trabaja.has(id)) p.push({ nodo: id, mensaje: `${nombre(id)} se ejecutaría dos veces, porque le llegan caminos que trabajan a la vez. Antes de él, usa un nodo Unir.` })
 
   const espera = (id: string) => esperas.get(id)!.filter((e) => esperas.has(e))
   for (const id of esperas.keys()) if (recorrer(espera(id), espera).has(id)) p.push({ nodo: id, mensaje: `${nombre(id)} y otro nodo Unir se esperarían el uno al otro. Junta sus caminos en un solo nodo Unir.` })
@@ -354,6 +394,11 @@ function revisarCaminos(f: Flujo): Problema[] {
     if (trabaja.has(a) && aLaVez.get(a)!.has(a)) p.push({ nodo: a, mensaje: `${nombre(a)} haría varias tareas a la vez y solo hay un navegador. Deja en 1 las tareas como máximo o usa otro nodo.` })
     for (const b of web.slice(i + 1)) if (aLaVez.get(a)!.has(b)) p.push({ nodo: b, mensaje: `${nombre(a)} y ${nombre(b)} usarían a la vez el mismo navegador. Pon uno detrás de otro.` })
   })
+
+  if (limitePasos(f) > PASOS + MAX_CORRECCIONES) {
+    const mayor = f.nodos.filter((n) => n.tipo === 'evaluador' && alcanza.get(n.id)!.has(n.id)).reduce((a, b) => (Number(b.config.intentos) > Number(a.config.intentos) ? b : a))
+    p.push({ nodo: mayor.id, mensaje: `Con tantas correcciones, el flujo podría dar más de ${MAX_CORRECCIONES} pasos. Baja «Correcciones como máximo» en ${nombre(mayor.id)} o en otro Evaluador.` })
+  }
 
   const ids = new Map(f.nodos.map((n) => [igual(n.nombre), n.id]))
   for (const n of f.nodos) {
@@ -365,6 +410,25 @@ function revisarCaminos(f: Flujo): Problema[] {
     }
   }
   return p
+}
+
+/**
+ * «Tarea» se podía usar como nombre antes de que existiera el Orquestador. Al abrir un flujo de entonces, el nodo y sus
+ * referencias pasan a llamarse «Tarea 1». Con un Orquestador, {{tarea}} ya es la que él reparte y no se toca nada.
+ */
+export function renovarNombres(f: Flujo): Flujo {
+  const suyos = f.nodos.filter((n) => igual(n.nombre) === 'tarea')
+  if (suyos.length !== 1 || f.nodos.some((n) => n.tipo === 'orquestador')) return f
+  const usados = new Set(f.nodos.map((n) => igual(n.nombre)))
+  let i = 1
+  while (usados.has(`tarea ${i}`)) i++
+  const nombre = `${suyos[0]!.nombre} ${i}`
+  const cambiar = (t: Valor) => (typeof t === 'string' ? t.replace(REFERENCIA, (todo, ref: string) => (igual(ref) === 'tarea' ? `{{${nombre}}}` : todo)) : t)
+  return { ...f, nodos: f.nodos.map((n) => ({
+    ...n,
+    nombre: n === suyos[0] ? nombre : n.nombre,
+    config: { ...n.config, ...Object.fromEntries(TIPOS[n.tipo].campos.filter((c) => c.plantilla).map((c) => [c.clave, cambiar(n.config[c.clave]!)])) },
+  })) }
 }
 
 /** Lo que falta para poder crear el código. Una lista vacía significa que el flujo está listo. */

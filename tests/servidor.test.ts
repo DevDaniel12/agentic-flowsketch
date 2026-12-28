@@ -125,6 +125,11 @@ test('guardar, listar y reabrir no pierde nada, y un archivo dañado solo da un 
   assert.deepEqual(JSON.parse(await readFile(path.join(datos, 'flujos', 'mi-flujo.json'), 'utf8')), f)
   assert.deepEqual((await pedir('/api/flujos/mi-flujo')).dato, f)
   assert.match((await enviar('/api/flujos', { flujo: vacio() })).dato.error, /ya usa ese nombre/)
+  const antiguo = vacio()
+  antiguo.nodos.find((n) => n.tipo === 'fin')!.nombre = 'Tarea'
+  await writeFile(path.join(datos, 'flujos', 'antiguo.json'), JSON.stringify(antiguo))
+  assert.ok((await pedir('/api/flujos/antiguo')).dato.nodos.some((n: { nombre: string }) => n.nombre === 'Tarea 1'))
+  await rm(path.join(datos, 'flujos', 'antiguo.json'))
 
   for (const [i, malo] of ['{', 'null', '{"nombre":5}', ''].entries()) {
     await writeFile(path.join(datos, 'flujos', `malo-${i}.json`), malo)
