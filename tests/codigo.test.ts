@@ -6,8 +6,10 @@ import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { comprobar } from '../server/proyecto.ts'
 import { crearGrafo, crearProyecto, RAIZ } from '../server/codigo.ts'
-import { EJEMPLOS, vacio } from '../shared/ejemplos.ts'
+import { vacio } from '../shared/ejemplos.ts'
 import { leerFlujo, TIPOS, type Flujo, type Nodo } from '../shared/flujo.ts'
+import { usarProveedor } from '../web/estado.ts'
+import { EJEMPLOS } from './con-clave.ts'
 
 const sinErrores = async (f: Flujo) => assert.equal(await comprobar(crearProyecto(f)), '')
 const con = (i: number, cambio: (f: Flujo) => void) => { const f = EJEMPLOS[i]!.crear(); cambio(f); return f }
@@ -158,12 +160,12 @@ const pieza = (id: string, tipo: Nodo['tipo'], config: Nodo['config']) => ({ id,
 /** Une las piezas en orden. Las dos salidas de una condición o aprobación siguen por el mismo camino, salvo «no», que va al último Fin. */
 function cadena(nombre: string, piezas: ReturnType<typeof pieza>[]): Flujo {
   const otro = pieza('otro_fin', 'fin', { resultado: `camino del no ${piezas.filter((n) => n.tipo === 'condicion').map((n) => `{{${n.nombre}}}`).join('/')}` })
-  return leerFlujo({
+  return usarProveedor(leerFlujo({
     version: 1, id: 'prueba', nombre, langsmith: false, nodos: [...piezas, otro],
     conexiones: piezas.slice(0, -1).flatMap((n, i) => (n.tipo === 'condicion' || n.tipo === 'aprobacion'
       ? [{ desde: n.id, salida: 'si', hasta: piezas[i + 1]!.id }, { desde: n.id, salida: 'no', hasta: 'otro_fin' }]
       : [{ desde: n.id, salida: 'salida', hasta: piezas[i + 1]!.id }])),
-  })
+  }), 'anthropic')
 }
 const HOSTIL = `"); process.exit(7); ("\`\${process.exit(7)}\` */ \\n \\\\ \u2028 $& $1 ' </script> {{`
 const RESERVADOS = () => cadena('Reservados', [
@@ -203,7 +205,7 @@ test('los proyectos creados arrancan', { concurrency: true }, async (t) => {
       assert.equal(r.salida.trim(), `3:2:1:hola|sí|hola|hola|${HOSTIL}`)
     })),
     t.test('los ids que chocan pasan los tipos', () => sinErrores(RESERVADOS())),
-    ...(['anthropic', 'openai', 'google'] as const).map((proveedor) => t.test(`carga con ${proveedor}`, () => enProyecto(crearProyecto(con(0, (f) => { nodo(f, 'responder').config.proveedor = proveedor })), async (correr) => {
+    ...(['claude-code', 'anthropic', 'openai', 'google'] as const).map((proveedor) => t.test(`carga con ${proveedor}`, () => enProyecto(crearProyecto(con(0, (f) => { nodo(f, 'responder').config.proveedor = proveedor })), async (correr) => {
       const r = await correr(['--input-type=module', '-e', "import('./src/grafo.ts').then((g) => console.log(typeof g.grafo.invoke))"])
       assert.equal(r.salida.trim(), 'function')
     }))),

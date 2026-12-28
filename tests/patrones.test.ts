@@ -7,8 +7,8 @@ import { after, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { comprobar } from '../server/proyecto.ts'
 import { crearGrafo, crearProyecto, funcionDe, RAIZ } from '../server/codigo.ts'
-import { EJEMPLOS } from '../shared/ejemplos.ts'
-import { configInicial, leerFlujo, ordenar, revisarFlujo, salidasDe, TIPOS, type Config, type Flujo, type Tipo } from '../shared/flujo.ts'
+import { configInicial, EJEMPLOS } from './con-clave.ts'
+import { leerFlujo, ordenar, revisarFlujo, salidasDe, TIPOS, type Config, type Flujo, type Tipo } from '../shared/flujo.ts'
 import { elegir, evaluar, repartir } from '../template/src/lib/modelo.ts'
 
 /** «a > b c» une la salida de a con b y c. «a:si > b» usa otra salida. El tipo es lo que va antes del primer número o _ del id. */

@@ -37,14 +37,19 @@ export type Definicion = {
 
 const usaModelo = (visible?: Campo['visible']): Campo[] => [
   {
-    clave: 'proveedor', etiqueta: 'Proveedor', tipo: 'opcion', defecto: 'anthropic', visible,
-    opciones: [['anthropic', 'Anthropic'], ['openai', 'OpenAI'], ['google', 'Google']],
+    clave: 'proveedor', etiqueta: 'Proveedor', tipo: 'opcion', defecto: 'claude-code', visible,
+    ayuda: 'Claude Code usa la sesión de tu equipo, sin clave. Los demás necesitan una clave de pago.',
+    opciones: [['claude-code', 'Claude Code (tu suscripción)'], ['anthropic', 'Anthropic'], ['openai', 'OpenAI'], ['google', 'Google']],
   },
   {
-    clave: 'modelo', etiqueta: 'Modelo', tipo: 'texto', defecto: 'claude-opus-5-6', visible,
+    clave: 'modelo', etiqueta: 'Modelo', tipo: 'texto', defecto: 'claude-opus-5-6',
+    // Claude Code usa el modelo de cada suscripción.
+    visible: (c) => c.proveedor !== 'claude-code' && (!visible || visible(c)),
     ayuda: 'El identificador exacto que usa tu proveedor.',
   },
 ]
+/** Si el nodo llama a un modelo. */
+export const usaIA = (n: Nodo) => camposVisibles(n).some((c) => c.clave === 'proveedor')
 const servicioEs = (...s: string[]) => (c: Config) => s.includes(String(c.servicio))
 
 export const TIPOS: Record<Tipo, Definicion> = {

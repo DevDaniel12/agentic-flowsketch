@@ -10,6 +10,7 @@ import { funcionDe } from '../server/codigo.ts'
 import { dibujar, elegirIA, funcionAceptable, programar, RespuestaIlegible, type IA, type Pedido } from '../server/ia.ts'
 import { EJEMPLOS, vacio } from '../shared/ejemplos.ts'
 import { Aviso, configInicial, leerFlujo, NOMBRES_TIPO, TIPOS, type Config, type Flujo, type Tipo } from '../shared/flujo.ts'
+import { EJECUTABLE, preparar as prepararFalso, vivo } from './claude-falso.ts'
 
 const WINDOWS = process.platform === 'win32'
 
@@ -469,63 +470,12 @@ test('la API: cancelar corta la petición', async () => {
 
 // --- Claude Code, con un ejecutable falso en una carpeta con espacios ---
 
-const FALSO = `
-import { spawn } from 'node:child_process'
-import { appendFileSync, writeFileSync } from 'node:fs'
-import path from 'node:path'
-const orden = JSON.parse(process.env.FALSO_ORDEN)
-let entrada = ''
-for await (const t of process.stdin.setEncoding('utf8')) entrada += t
-writeFileSync(path.join(process.env.FALSO_NOTAS, 'visto.json'), JSON.stringify({ args: process.argv.slice(2), entrada, cwd: process.cwd() }))
-if (orden.colgar) {
-  const hijo = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
-  writeFileSync(path.join(process.env.FALSO_NOTAS, 'pids.json'), JSON.stringify([process.pid, hijo.pid]))
-  setInterval(() => {}, 1000)
-} else {
-  process.stderr.write(orden.errores ?? '')
-  process.stdout.write(orden.texto ?? JSON.stringify(orden.dato))
-  process.exitCode = orden.codigo ?? 0
-}
-`
-// En Windows hace falta un .exe de verdad. Este pasa sus argumentos, sin tocarlos, a node.
-const ENVOLTORIO = `
-using System; using System.Diagnostics;
-class P { static int Main() {
-  string l = Environment.CommandLine; int i = l[0] == '"' ? l.IndexOf('"', 1) + 1 : l.IndexOf(' ');
-  var p = Process.Start(new ProcessStartInfo(Environment.GetEnvironmentVariable("FALSO_NODE"), '"' + Environment.GetEnvironmentVariable("FALSO_GUION") + '"' + (i < 0 ? "" : l.Substring(i))) { UseShellExecute = false });
-  p.WaitForExit(); return p.ExitCode;
-} }`
-
-async function preparar(t: TestContext) {
-  const base = await mkdtemp(path.join(tmpdir(), 'flowsketch con espacios '))
-  t.after(() => rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }))
-  const guion = path.join(base, 'falso.mjs')
-  let programa = path.join(base, 'programa')
-  await writeFile(guion, FALSO)
-  if (WINDOWS) {
-    programa += '.exe'
-    await writeFile(path.join(base, 'p.cs'), ENVOLTORIO)
-    execFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'), ['/nologo', `/out:${programa}`, path.join(base, 'p.cs')], { windowsHide: true })
-  } else {
-    await writeFile(programa, `#!/bin/sh\nexec "$FALSO_NODE" "$FALSO_GUION" "$@"\n`)
-  }
-  const antes = { ...process.env }
-  t.after(() => { for (const k of ['FALSO_NODE', 'FALSO_GUION', 'FALSO_NOTAS', 'FALSO_ORDEN']) if (antes[k] === undefined) delete process.env[k] })
-  Object.assign(process.env, { FALSO_NODE: process.execPath, FALSO_GUION: guion, FALSO_NOTAS: base })
-  /** Deja el programa falso en una ruta y devuelve su carpeta. */
-  const instalar = async (...ruta: string[]) => {
-    const destino = path.join(base, ...ruta)
-    await mkdir(path.dirname(destino), { recursive: true })
-    await copyFile(programa, destino)
-    await chmod(destino, 0o755)
-  }
-  const mandar = (orden: Record<string, unknown>) => { process.env.FALSO_ORDEN = JSON.stringify(orden) }
+const preparar = async (t: TestContext) => {
+  const falso = await prepararFalso(t)
+  const { base } = falso
   const buscar = (...carpetas: string[]) => elegirIA({ entorno: { PATH: carpetas.map((c) => (c === '.' || c.startsWith('"') ? c : path.join(base, c))).join(path.delimiter) }, casa: path.join(base, 'casa') })
-  const visto = async () => JSON.parse(await readFile(path.join(base, 'visto.json'), 'utf8')) as { args: string[]; entrada: string; cwd: string }
-  return { base, instalar, mandar, buscar, visto }
+  return { ...falso, buscar }
 }
-const EJECUTABLE = WINDOWS ? 'claude.exe' : 'claude'
-const vivo = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
 
 test('Claude Code: se encuentra el instalador nativo, también fuera del PATH', { timeout: 600_000 }, async (t) => {
   const { base, instalar, mandar, buscar, visto } = await preparar(t)

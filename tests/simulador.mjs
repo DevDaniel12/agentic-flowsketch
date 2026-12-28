@@ -1,5 +1,11 @@
 // Se carga antes del proyecto creado: sustituye la red por respuestas fijas y anota cada llamada.
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, existsSync } from 'node:fs'
+import path from 'node:path'
+// Ninguna prueba puede usar el Claude Code de quien la ejecuta: gastaría su suscripción.
+if (!process.env.FALSO_ORDEN) {
+  process.env.PATH = (process.env.PATH ?? '').split(path.delimiter).filter((d) => !['claude', 'claude.exe', 'claude.cmd'].some((n) => existsSync(path.join(d, n)))).join(path.delimiter)
+  process.env.HOME = process.env.USERPROFILE = path.resolve('sin-carpeta-personal')
+}
 const anotar = (d) => appendFileSync(process.env.REGISTRO, `${JSON.stringify(d)}\n`)
 const guion = JSON.parse(process.env.GUION ?? '[]')
 // Cambian las respuestas: { [parte de la dirección]: datos, { secuencia: [datos] } o { fallo: estado | 'tiempo' | 'red' | 'ctrl-c' | 'enorme', cuerpo } }. Gana la primera que coincide.
