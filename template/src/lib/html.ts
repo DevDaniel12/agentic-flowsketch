@@ -48,7 +48,7 @@ export function textoDeHtml(html: string): string {
 
 const SIGNOS: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', iquest: '¿', iexcl: '¡', laquo: '«', raquo: '»', ndash: '–', mdash: '—', hellip: '…', euro: '€', pound: '£', copy: '©', reg: '®', deg: '°', ordf: 'ª', ordm: 'º', middot: '·', bull: '•', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', shy: '' }
 const ACENTOS: Record<string, string> = { acute: '\u0301', grave: '\u0300', uml: '\u0308', tilde: '\u0303', circ: '\u0302', cedil: '\u0327' }
-const entidades = (t: string) => t.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z])(acute|grave|uml|tilde|circ|cedil)|([a-z]{2,6}));/gi, (todo, dec, hex, letra, acento, signo) => {
+export const entidades = (t: string) => t.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|([a-z])(acute|grave|uml|tilde|circ|cedil)|([a-z]{2,6}));/gi, (todo, dec, hex, letra, acento, signo) => {
   if (letra) return (letra + ACENTOS[acento.toLowerCase()]).normalize('NFC')
   if (signo) return Object.hasOwn(SIGNOS, signo) ? SIGNOS[signo]! : todo
   const n = dec ? Number(dec) : parseInt(hex, 16)

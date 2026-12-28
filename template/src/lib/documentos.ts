@@ -8,6 +8,7 @@ import { leerOrigen, MAX_ORIGENES, type Origen } from '../../../shared/origenes.
 import { enLinea } from './aprobacion.ts'
 import { fijarIps, revisarDireccion } from './direcciones.ts'
 import { textoDeHtml } from './html.ts'
+import { textoDeOffice } from './office.ts'
 import { textoDePdf } from './pdf.ts'
 
 export type Fragmento = { archivo: string; texto: string }
@@ -17,7 +18,7 @@ type Documento = { clave: string; archivo: string; completo: string; texto: stri
 
 const RAIZ = path.resolve(import.meta.dirname, '../..')
 /** Lo que se lee de cada origen, como mucho. Evita agotar la memoria con una carpeta o un enlace enormes. */
-export const LIMITES = { archivos: 2000, vistos: 50_000, bytes: 25_000_000, texto: 20_000_000, espera: 30_000 }
+export const LIMITES = { archivos: 2000, vistos: 50_000, bytes: 25_000_000, texto: 20_000_000, hoja: 2_000_000, espera: 30_000 }
 
 /** No se pudo hablar con el sitio, o falló él. Se puede usar la última copia guardada. */
 export class SinConexion extends Error {}
@@ -25,7 +26,37 @@ export class SinConexion extends Error {}
 export const mensajeDe = (error: unknown) => (error instanceof Error ? error.message : String(error))
 // Un nombre de archivo o un enlace puede traer códigos de terminal.
 export const avisar = (texto: string) => console.warn(`Aviso: ${enLinea(texto)}`)
-export const esDocumento = (nombre: string) => !nombre.startsWith('.') && /\.(pdf|md|markdown|txt)$/i.test(nombre)
+/** Lo que se lee, para decirlo en los avisos. */
+export const FORMATOS = 'PDF, Word (.docx), PowerPoint (.pptx), Markdown, textos y CSV'
+/** Archivos ocultos y los que crean Windows y Office por su cuenta. No se leen ni se mencionan. */
+export const esOculto = (nombre: string) => /^(\.|~\$|desktop\.ini$|thumbs\.db$)/i.test(nombre)
+export const esDocumento = (nombre: string) => !esOculto(nombre) && /\.(pdf|docx|pptx|md|markdown|txt|csv)$/i.test(nombre)
+
+const dichos = new Set<string>()
+/** Para lo que no cambia de una búsqueda a otra: un flujo puede buscar muchas veces. */
+export function avisarUnaVez(texto: string): void {
+  if (dichos.has(texto)) return
+  dichos.add(texto)
+  avisar(texto)
+}
+
+/** Cuántos archivos de cada tipo no se leen. */
+export type Omitidos = Map<string, number>
+export function omitir(omitidos: Omitidos, nombre: string, tipo?: string): void {
+  if (esOculto(nombre)) return
+  const extension = path.extname(nombre).toLowerCase()
+  const clase = tipo ?? (/^\.[\p{L}\p{N}]{1,10}$/u.test(extension) ? extension : 'sin extensión conocida')
+  omitidos.set(clase, (omitidos.get(clase) ?? 0) + 1)
+}
+export function avisarOmitidos(omitidos: Omitidos, donde: string): void {
+  const clases = [...omitidos].sort((a, b) => b[1] - a[1])
+  if (!clases.length) return
+  const sumar = (c: typeof clases) => c.reduce((n, [, veces]) => n + veces, 0)
+  const total = sumar(clases)
+  const lista = clases.slice(0, 8).map(([clase, veces]) => `${clase} (${veces})`)
+  if (clases.length > 8) lista.push(`otros (${sumar(clases.slice(8))})`)
+  avisarUnaVez(`en ${donde} hay ${total === 1 ? '1 archivo que no leo' : `${total} archivos que no leo`}: ${lista.join(', ')}. Solo leo ${FORMATOS}.`)
+}
 
 const palabras = (t: string) =>
   (t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
@@ -84,7 +115,7 @@ function rutaAbsoluta({ ruta, absoluta }: Extract<Origen, { tipo: 'carpeta' }>):
 }
 
 /** Los documentos de una carpeta y sus subcarpetas. No sigue enlaces a otras carpetas ni entra en las ocultas. */
-async function listarCarpeta(base: string, nombre: string): Promise<string[]> {
+async function listarCarpeta(base: string, nombre: string, omitidos: Omitidos): Promise<string[]> {
   const archivos: string[] = []
   const carpetas = [base]
   let vistos = 0
@@ -101,6 +132,8 @@ async function listarCarpeta(base: string, nombre: string): Promise<string[]> {
       }
       if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules') carpetas.push(path.join(carpeta, e.name))
       else if (e.isFile() && esDocumento(e.name)) archivos.push(path.join(carpeta, e.name))
+      else if (e.isFile()) omitir(omitidos, e.name)
+      else if (e.isSymbolicLink()) omitir(omitidos, e.name, 'enlaces a otro sitio')
     }
   }
   return archivos
@@ -111,12 +144,13 @@ async function leerCarpeta(origen: Extract<Origen, { tipo: 'carpeta' }>): Promis
   const rutaIndice = rutaDeIndice(origen.absoluta ? pedida : path.relative(RAIZ, pedida))
   let base: string
   let rutas: string[]
+  const omitidos: Omitidos = new Map()
   try {
     base = await realpath(pedida)
     const relativa = path.relative(await realpath(RAIZ), base)
     if (!origen.absoluta && (relativa.startsWith('..') || path.isAbsolute(relativa))) throw new Error(`La carpeta «${origen.ruta}» lleva fuera del proyecto. Escribe su ruta completa.`)
     if ((origen.absoluta ? base : relativa).split(path.sep).some((p) => p.startsWith('.'))) throw new Error(`«${origen.ruta}» lleva a una carpeta oculta, y esas no se leen.`)
-    rutas = await listarCarpeta(base, origen.ruta)
+    rutas = await listarCarpeta(base, origen.ruta, omitidos)
   } catch (error) {
     const { code } = error as NodeJS.ErrnoException
     if (code === 'ENOENT') {
@@ -138,27 +172,51 @@ async function leerCarpeta(origen: Extract<Origen, { tipo: 'carpeta' }>): Promis
       if (tamano > LIMITES.bytes) throw new Error(`ocupa más de ${LIMITES.bytes / 1e6} MB`)
       const previo = indice[archivo]
       const vale = previo?.tamano === tamano && previo.modificado === modificado && previo.cambiado === cambiado && typeof previo.texto === 'string'
-      const texto = vale ? previo.texto : await leerArchivo(ruta)
+      const texto = vale ? previo.texto : await textoDeArchivo(archivo, await readFile(ruta))
       if ((total += texto.length) > LIMITES.texto) {
         avisar(`«${origen.ruta}» tiene demasiado texto: solo se usan los primeros ${Object.keys(nuevo).length} documentos. Elige una carpeta más pequeña.`)
         break
       }
       nuevo[archivo] = { tamano, modificado, cambiado, texto }
+      avisarSiCortada(archivo, texto)
       if (!texto.trim()) avisar(`«${archivo}» no tiene texto que leer. Si es un PDF escaneado, pásale antes un OCR.`)
     } catch (error) {
       // No entra en el índice, así que se intentará de nuevo la próxima vez.
       avisar(`no pude leer «${archivo}»: ${mensajeDe(error)}`)
     }
   }
-  if (!rutas.length) avisar(`no hay PDF, Markdown ni textos en «${origen.ruta}».`)
+  if (!rutas.length) avisar(`no hay documentos que se puedan leer en «${origen.ruta}».`)
+  avisarOmitidos(omitidos, `«${origen.ruta}»`)
   const contenido = JSON.stringify(nuevo)
   if (contenido !== guardado) await guardarIndice(rutaIndice, contenido)
   return Object.entries(nuevo).map(([archivo, { texto }]) => ({ clave: path.join(base, archivo), archivo, completo: `${origen.ruta.replace(/[\\/]+$/, '')}/${archivo}`, texto }))
 }
 
-async function leerArchivo(ruta: string): Promise<string> {
-  const datos = await readFile(ruta)
-  return /\.pdf$/i.test(ruta) ? textoDePdf(datos) : descifrar(datos)
+const OFFICE = /^application\/vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|presentationml\.presentation)$/
+/** Si el tipo que dice Drive o un sitio es el de un documento que se lee. */
+export const esTipoDocumento = (tipo: string) => OFFICE.test(tipo) || ['application/pdf', 'text/plain', 'text/markdown', 'text/csv'].includes(tipo)
+
+const empieza = (datos: Uint8Array, firma: string) => Buffer.from(datos.subarray(0, firma.length)).toString('latin1') === firma
+const esPdf = (nombre: string, datos: Uint8Array, tipo: string) => tipo === 'application/pdf' || /\.pdf$/i.test(nombre) || empieza(datos, '%PDF-')
+const esOffice = (nombre: string, datos: Uint8Array, tipo: string) => OFFICE.test(tipo) || /\.(docx|pptx)$/i.test(nombre) || empieza(datos, 'PK\x03\x04')
+
+/** El texto de un documento, según su nombre, su tipo si se conoce y cómo empieza. */
+export async function textoDeArchivo(nombre: string, datos: Uint8Array, tipo = ''): Promise<string> {
+  if (esPdf(nombre, datos, tipo)) return textoDePdf(datos)
+  if (esOffice(nombre, datos, tipo)) return textoDeOffice(datos)
+  const texto = descifrar(datos)
+  return tipo === 'text/csv' || /\.csv$/i.test(nombre) ? cortarHoja(texto) : texto
+}
+
+const CORTE = '\n(La hoja sigue, pero es demasiado grande y no se leyó más.)'
+/** Una hoja enorme, casi siempre de números, ocuparía el sitio de los demás documentos. */
+export function cortarHoja(texto: string): string {
+  if (texto.length <= LIMITES.hoja) return texto
+  const linea = texto.lastIndexOf('\n', LIMITES.hoja)
+  return texto.slice(0, linea > 0 ? linea : LIMITES.hoja).trimEnd() + CORTE
+}
+export function avisarSiCortada(nombre: string, texto: string): void {
+  if (texto.endsWith(CORTE)) avisarUnaVez(`«${nombre}» es una hoja demasiado grande: solo leo el principio.`)
 }
 
 /** El Bloc de notas y otros programas de Windows no siempre guardan en UTF-8. */
@@ -243,16 +301,21 @@ async function textoDeRespuesta(url: URL, cabeceras: http.IncomingHttpHeaders, r
     throw new Error('su contenido está dañado o es demasiado grande')
   }
   const tipo = (cabeceras['content-type'] ?? '').split(';')[0]!.trim().toLowerCase()
-  if (tipo === 'application/pdf' || datos.subarray(0, 5).toString('latin1') === '%PDF-') {
+  const nombre = path.posix.basename(url.pathname)
+  // Una página puede llamarse «informe.pdf» o «informe.docx» y ser solo la vista previa.
+  const suNombre = /html/.test(tipo) ? '' : nombre
+  if (esPdf(suNombre, datos, tipo)) {
     return textoDePdf(datos).catch((error: unknown) => { throw new Error(`no se pudo leer el PDF, que puede estar dañado o tener contraseña (${mensajeDe(error)})`) })
   }
+  if (esOffice(suNombre, datos, tipo)) return textoDeOffice(datos)
   const esPagina = /^(text\/html|application\/xhtml\+xml)$/.test(tipo) || (!tipo && /^\s*</.test(datos.subarray(0, 200).toString('latin1')))
-  if (!esPagina && !tipo.startsWith('text/') && !esDocumento(path.posix.basename(url.pathname))) throw new Error('no es una página, un PDF ni un texto')
+  if (!esPagina && !tipo.startsWith('text/') && !esDocumento(nombre)) throw new Error('no es una página ni un documento que se pueda leer')
   const juego = /charset\s*=\s*["']?([\w-]+)/i.exec(cabeceras['content-type'] ?? '')?.[1] ?? (esPagina ? /<meta[^>]{0,200}charset\s*=\s*["']?([\w-]+)/i.exec(datos.subarray(0, 2048).toString('latin1'))?.[1] : undefined)
   let texto: string | undefined
   try { if (juego) texto = new TextDecoder(juego).decode(datos) } catch { /* Un juego de caracteres que no existe. */ }
   texto ??= descifrar(datos)
-  return esPagina ? textoDeHtml(texto) : texto
+  if (esPagina) return textoDeHtml(texto)
+  return tipo === 'text/csv' || /\.csv$/i.test(nombre) ? cortarHoja(texto) : texto
 }
 
 async function leerEnlace(url: string): Promise<Documento[]> {
@@ -270,6 +333,7 @@ async function leerEnlace(url: string): Promise<Documento[]> {
     avisar(`no pude volver a leer «${url}»: ${mensajeDe(error)}. Uso la última copia guardada.`)
     leido = previo
   }
+  avisarSiCortada(url, leido.texto)
   if (!leido.texto.trim()) avisar(`«${url}» no tiene texto que leer. Puede ser un PDF escaneado o una página que solo se ve en un navegador.`)
   const contenido = JSON.stringify({ [url]: leido })
   if (contenido !== guardado) await guardarIndice(rutaIndice, contenido)
