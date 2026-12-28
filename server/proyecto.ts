@@ -54,7 +54,7 @@ const noExiste = (e: NodeJS.ErrnoException) => {
 }
 
 /** Un enlace o una unión de Windows puede llevar una ruta fuera del proyecto. */
-async function sinEnlaces(carpeta: string, ruta: string): Promise<void> {
+export async function sinEnlaces(carpeta: string, ruta: string): Promise<void> {
   let actual = carpeta
   for (const parte of ['', ...ruta.split('/')]) {
     actual = path.join(actual, parte)
@@ -86,6 +86,15 @@ async function leerRegistro(carpeta: string, f: Flujo): Promise<Registro> {
   }
   if (r.flujo !== f.id) throw new Aviso('Otro flujo ya usa ese nombre. Cambia el nombre de este.')
   return { flujo: r.flujo, archivos: r.archivos }
+}
+
+/** La carpeta de un proyecto ya creado, si es la de este flujo. */
+export async function carpetaDe(f: Flujo, base: string): Promise<string> {
+  const carpeta = path.join(base, nombreArchivo(f.nombre))
+  await sinEnlaces(carpeta, REGISTRO)
+  if (!nombreArchivo(f.nombre) || !existsSync(path.join(carpeta, REGISTRO))) throw new Aviso('Este flujo todavía no tiene código. Créalo primero.')
+  await leerRegistro(carpeta, f)
+  return carpeta
 }
 
 /** Los archivos que no están como los dejó FlowSketch ni como los va a dejar: alguien los editó. No escribe nada. */

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type Dispatch } from 'react'
-import { camposVisibles, LADOS, MAX_RUTAS, salidasDe, TIPOS, usaIA, type Campo, type Conexion, type Flujo, type Lado, type Nodo, type Problema, type Salida, type Valor } from '../shared/flujo.ts'
-import { borrar, cambiarSalida, configurar, idConexion, nombreMalo, ponerCampo, ponerLista, salidasLibres, unir, usarProveedor, type Accion, type Editor, type Elemento } from './estado.ts'
+import { camposVisibles, MAX_RUTAS, salidasDe, TIPOS, usaIA, type Campo, type Conexion, type Flujo, type Nodo, type Problema, type Salida, type Valor } from '../shared/flujo.ts'
+import { borrar, cambiarSalida, configurar, idConexion, nombreMalo, ponerCampo, ponerLista, salidasLibres, modeloComun, unir, usarEnTodos, type Accion, type Editor, type Elemento } from './estado.ts'
 import { Icono } from './iconos.tsx'
 
 type Props = { editor: Editor; enviar: Dispatch<Accion>; ia: string | null | undefined | false; problemas: Problema[] }
@@ -19,32 +19,30 @@ export function Panel({ editor: { flujo, seleccion }, enviar, ia, problemas }: P
   const conexion = seleccion.length === 1 ? flujo.conexiones.find((c) => c.id === seleccion[0]) : undefined
   const eliminar = (texto: string) => <button type="button" className="peligro" onClick={() => enviar({ tipo: 'cambiar', cambio: (f) => borrar(f, seleccion) })}>{texto}</button>
 
-  if (nodo) return <aside className="panel nokey" aria-label="Configurar el nodo"><FormularioNodo key={nodo.id} nodo={nodo} flujo={flujo} enviar={enviar} problemas={problemas.filter((p) => p.nodo === nodo.id)} />{eliminar('Borrar nodo')}</aside>
+  const sugerencias = <datalist id="modelos-anthropic">{MODELOS_ANTHROPIC.map((m) => <option key={m} value={m} />)}</datalist>
+
+  if (nodo) return <aside className="panel nokey" aria-label="Configurar el nodo"><FormularioNodo key={nodo.id} nodo={nodo} flujo={flujo} enviar={enviar} problemas={problemas.filter((p) => p.nodo === nodo.id)} />{eliminar('Borrar nodo')}{sugerencias}</aside>
   if (conexion) return <aside className="panel nokey" aria-label="Conexión"><FormularioConexion conexion={conexion} flujo={flujo} enviar={enviar} />{eliminar('Borrar conexión')}</aside>
   if (seleccion.length) return <aside className="panel nokey" aria-label="Selección"><h2>{seleccion.length} elementos elegidos</h2>{eliminar('Borrar los elegidos')}</aside>
   return (
     <aside className="panel nokey" aria-label="Ajustes del flujo">
       <h2>Ajustes del flujo</h2>
       <h3>{problemas.length ? 'Qué falta' : 'El flujo está completo'}</h3>
-      {problemas.length ? <ListaProblemas problemas={problemas} ir={(id) => enviar({ tipo: 'ir', id })} /> : <p>Ya puedes crear su código.</p>}
+      {problemas.length ? <ListaProblemas problemas={problemas} ir={(id) => enviar({ tipo: 'ir', id })} /> : <p>Ya puedes ejecutarlo.</p>}
+      {flujo.nodos.some(usaIA) && <ModeloDeTodos flujo={flujo} enviar={enviar} />}
       <label className="casilla">
         <input type="checkbox" checked={flujo.langsmith} onChange={(ev) => { const langsmith = ev.target.checked; enviar({ tipo: 'cambiar', cambio: (f) => ({ ...f, langsmith }) }) }} />
         <span><strong>Registrar ejecuciones en LangSmith</strong><small>Envía los textos de cada ejecución a un servicio externo. Es opcional.</small></span>
       </label>
-      <h3>Inteligencia artificial</h3>
+      <h3>IA para dibujar</h3>
       {ia ? <p>Conectada: <strong>{ia}</strong>.</p> : ia === null
-        ? <p>No hay ninguna conectada. Puedes dibujar, guardar y crear el código igual. Solo hace falta para «Dibujar con IA».</p>
+        ? <p>No hay ninguna conectada. Puedes dibujar, guardar y ejecutar igual. Solo hace falta para «Dibujar con IA».</p>
         : <p>{ia === false ? 'No se pudo comprobar si hay una conectada. Guarda el flujo y recarga la página para intentarlo otra vez.' : 'Comprobando…'}</p>}
-      {flujo.nodos.some((n) => usaIA(n) && n.config.proveedor !== 'claude-code') && (
-        <div className="campo">
-          <small>Algunos nodos necesitan una clave de pago. Con Claude Code usan tu suscripción.</small>
-          <button type="button" onClick={() => enviar({ tipo: 'cambiar', cambio: (f) => usarProveedor(f, 'claude-code') })}>Usar mi suscripción en todos los nodos</button>
-        </div>
-      )}
+      {sugerencias}
       <h3>Cómo se usa</h3>
       <ul>
         <li>Pulsa un nodo para configurarlo.</li>
-        <li>Une dos nodos arrastrando desde un punto de cualquiera de sus lados hasta un punto del otro.</li>
+        <li>Para unir dos nodos, acerca el ratón al centro de un lado: aparece un círculo. Arrástralo hasta el otro nodo.</li>
         <li>Pulsa una línea para ver sus opciones. Arrastra un extremo para llevarla a otro lado o nodo.</li>
         <li>Borra lo elegido con la tecla Suprimir. Con Ctrl+Z se deshace cualquier cambio.</li>
       </ul>
@@ -52,21 +50,10 @@ export function Panel({ editor: { flujo, seleccion }, enviar, ia, problemas }: P
   )
 }
 
-const NOMBRE_LADO: Record<Lado, string> = { arriba: 'Arriba', derecha: 'Derecha', abajo: 'Abajo', izquierda: 'Izquierda' }
-
 function FormularioConexion({ conexion: c, flujo, enviar }: { conexion: Conexion; flujo: Flujo; enviar: Dispatch<Accion> }) {
   const id = useId()
   const desde = flujo.nodos.find((n) => n.id === c.desde)!
   const salidas = salidasDe(desde)
-  const lado = (clave: 'ladoDesde' | 'ladoHasta', etiqueta: string, defecto: Lado) => (
-    <div className="campo">
-      <label htmlFor={`${id}-${clave}`}>{etiqueta}</label>
-      <select id={`${id}-${clave}`} value={c[clave] ?? defecto}
-        onChange={(ev) => { const valor = ev.target.value as Lado; enviar({ tipo: 'cambiar', cambio: (f) => ({ ...f, conexiones: f.conexiones.map((x) => (x.id === c.id ? { ...x, [clave]: valor } : x)) }) }) }}>
-        {LADOS.map((l) => <option key={l} value={l}>{NOMBRE_LADO[l]}</option>)}
-      </select>
-    </div>
-  )
   return (
     <>
       <h2>Conexión</h2>
@@ -81,8 +68,7 @@ function FormularioConexion({ conexion: c, flujo, enviar }: { conexion: Conexion
           <small id={`${id}-ayuda`}>Si eliges una en uso, las dos líneas se intercambian.</small>
         </div>
       )}
-      {lado('ladoDesde', 'Sale por', 'derecha')}
-      {lado('ladoHasta', 'Entra por', 'izquierda')}
+      <p><small>Para llevarla a otro lado o a otro nodo, arrastra uno de sus extremos.</small></p>
     </>
   )
 }
@@ -117,6 +103,38 @@ function Conectar({ nodo, flujo, enviar }: { nodo: Nodo; flujo: Flujo; enviar: D
   )
 }
 
+/** El modelo de todos los nodos a la vez. Cada nodo se puede cambiar después por separado. */
+function ModeloDeTodos({ flujo, enviar }: { flujo: Flujo; enviar: Dispatch<Accion> }) {
+  const id = useId()
+  const comun = modeloComun(flujo)
+  const poner = (clave: 'proveedor' | 'modelo' | 'modeloClaude', valor: Valor, grupo?: string) => enviar({ tipo: 'cambiar', cambio: (f) => usarEnTodos(f, clave, valor), grupo })
+  const lista = (clave: 'proveedor' | 'modeloClaude', etiqueta: string) => (
+    <div className="campo">
+      <label htmlFor={`${id}-${clave}`}>{etiqueta}</label>
+      <select id={`${id}-${clave}`} value={comun[clave] ?? ''} onChange={(ev) => poner(clave, ev.target.value)}>
+        {comun[clave] === undefined && <option value="" disabled>Varios</option>}
+        {TIPOS.modelo.campos.find((c) => c.clave === clave)!.opciones!.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+      </select>
+    </div>
+  )
+  return (
+    <div className="modelo-todos" role="group" aria-labelledby={`${id}-titulo`}>
+      <h3 id={`${id}-titulo`}>Modelo de todos los nodos</h3>
+      {lista('proveedor', 'Proveedor')}
+      {comun.proveedor === 'claude-code' && lista('modeloClaude', 'Modelo')}
+      {comun.proveedor && comun.proveedor !== 'claude-code' && (
+        <div className="campo">
+          <label htmlFor={`${id}-modelo`}>Modelo</label>
+          <input id={`${id}-modelo`} list={comun.proveedor === 'anthropic' ? 'modelos-anthropic' : undefined} value={comun.modelo ?? ''} placeholder={comun.modelo === undefined ? 'Varios' : 'Escribe el identificador'} autoComplete="off" onChange={(ev) => poner('modelo', ev.target.value, 'modelo de todos')} />
+          <small>Este proveedor necesita una clave de pago.</small>
+        </div>
+      )}
+      <small>Cambia todos los nodos con IA. Para usar otro en uno solo, elígelo en ese nodo.</small>
+    </div>
+  )
+}
+const MODELOS_ANTHROPIC = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2']
+
 const enfocar = (e: HTMLElement | null) => e?.focus()
 
 /** Las instrucciones todavía no se pueden usar. Solo aparecen si el flujo ya las traía, para poder leerlas y borrarlas. */
@@ -147,7 +165,7 @@ function FormularioNodo({ nodo, flujo, enviar, problemas }: { nodo: Nodo; flujo:
       <CampoNombre nodo={nodo} nodos={flujo.nodos} enviar={enviar} />
       {camposVisibles(nodo).map((c) => c.tipo === 'lista'
         ? <CampoLista key={c.clave} campo={c} rutas={nodo.tipo === 'rutas'} valor={String(nodo.config[c.clave])} poner={(elementos, escribiendo) => enviar({ tipo: 'cambiar', cambio: (f) => ponerLista(f, nodo.id, c.clave, elementos), grupo: escribiendo ? `${nodo.id} ${c.clave}` : undefined })} />
-        : <CampoNodo key={c.clave} campo={c} valor={nodo.config[c.clave] ?? c.defecto} poner={(v, escribiendo) => enviar({ tipo: 'cambiar', cambio: (f) => ponerCampo(f, nodo.id, c.clave, v), grupo: escribiendo ? `${nodo.id} ${c.clave}` : undefined })} datos={datos} />)}
+        : <CampoNodo key={c.clave} campo={c} sugerencias={c.clave === 'modelo' && nodo.config.proveedor === 'anthropic' ? 'modelos-anthropic' : undefined} valor={nodo.config[c.clave] ?? c.defecto} poner={(v, escribiendo) => enviar({ tipo: 'cambiar', cambio: (f) => ponerCampo(f, nodo.id, c.clave, v), grupo: escribiendo ? `${nodo.id} ${c.clave}` : undefined })} datos={datos} />)}
       {nodo.tipo !== 'fin' && <Conectar nodo={nodo} flujo={flujo} enviar={enviar} />}
       <Instrucciones nodo={nodo} enviar={enviar} />
     </>
@@ -174,7 +192,7 @@ function CampoNombre({ nodo, nodos, enviar }: { nodo: Nodo; nodos: Nodo[]; envia
   )
 }
 
-function CampoNodo({ campo: c, valor, poner, datos }: { campo: Campo; valor: Valor; poner: (v: Valor, escribiendo?: boolean) => void; datos: [string, string][] }) {
+function CampoNodo({ campo: c, valor, poner, datos, sugerencias }: { campo: Campo; sugerencias?: string; valor: Valor; poner: (v: Valor, escribiendo?: boolean) => void; datos: [string, string][] }) {
   const id = useId()
   const area = useRef<HTMLTextAreaElement>(null)
   const [insertando, setInsertando] = useState(false)
@@ -203,7 +221,7 @@ function CampoNodo({ campo: c, valor, poner, datos }: { campo: Campo; valor: Val
         </div>
       )}
       {c.tipo === 'opcion' && <select {...comun} value={valor} onChange={(ev) => poner(ev.target.value)}>{c.opciones?.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>}
-      {c.tipo === 'texto' && <input {...comun} value={valor} placeholder={c.clave === 'modelo' ? 'Escribe el identificador' : undefined} maxLength={20_000} autoComplete="off" onChange={(ev) => poner(ev.target.value, true)} />}
+      {c.tipo === 'texto' && <input {...comun} list={sugerencias} value={valor} placeholder={c.clave === 'modelo' ? 'Escribe el identificador' : undefined} maxLength={20_000} autoComplete="off" onChange={(ev) => poner(ev.target.value, true)} />}
       {c.tipo === 'parrafo' && <textarea {...comun} ref={area} rows={4} value={valor} maxLength={20_000} onChange={(ev) => poner(ev.target.value, true)} />}
       {c.tipo === 'numero' && <input {...comun} type="number" min={c.min} max={c.max} value={borrador ?? valor} aria-invalid={malo}
         onChange={(ev) => { setBorrador(ev.target.value); if (valido(ev.target.value)) poner(Number(ev.target.value), true) }} onBlur={() => setBorrador(undefined)} />}

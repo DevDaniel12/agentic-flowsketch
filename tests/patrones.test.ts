@@ -47,10 +47,10 @@ async function correr(f: Flujo, entrada = 'hola'): Promise<{ hechos: string[]; f
   }
   const hechos: string[] = (globalThis as unknown as { hechos: string[] }).hechos = []
   const { grafo } = await import(pathToFileURL(path.join(dir, 'src/grafo.ts')).href)
-  const { resultadoFinal } = await import(pathToFileURL(path.join(dir, 'src/lib/estado.ts')).href)
+  const { resultados } = await import(pathToFileURL(path.join(dir, 'src/lib/estado.ts')).href)
   const estado = await grafo.invoke({ entrada }, { configurable: { thread_id: 'x' }, recursionLimit: 100 })
   assert.deepEqual(estado.caminos, {}, 'no queda ningún camino a medias')
-  return { hechos, final: resultadoFinal(estado) }
+  return { hechos, final: resultados(estado).map((r: { titulo: string; texto: string }, _i: number, todos: unknown[]) => (todos.length > 1 ? `${r.titulo}:\n${r.texto}` : r.texto)).join('\n\n') }
 }
 const veces = (hechos: string[], id: string) => hechos.filter((h) => h === id).length
 

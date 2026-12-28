@@ -1,5 +1,6 @@
 // El modelo de un flujo. Lo comparten el editor y el servidor.
 import { revisarOrigen, separarOrigenes } from './origenes.ts'
+import { FORMATOS } from './salida.ts'
 
 export type Tipo = 'inicio' | 'prompt' | 'modelo' | 'documentos' | 'herramienta' | 'condicion' | 'rutas' | 'evaluador' | 'orquestador' | 'unir' | 'aprobacion' | 'fin'
 export type Salida = 'salida' | 'si' | 'no' | `ruta_${number}`
@@ -43,9 +44,13 @@ const usaModelo = (visible?: Campo['visible']): Campo[] => [
   },
   {
     clave: 'modelo', etiqueta: 'Modelo', tipo: 'texto', defecto: 'claude-opus-5-6',
-    // Claude Code usa el modelo de cada suscripción.
     visible: (c) => c.proveedor !== 'claude-code' && (!visible || visible(c)),
     ayuda: 'El identificador exacto que usa tu proveedor.',
+  },
+  {
+    clave: 'modeloClaude', etiqueta: 'Modelo', tipo: 'opcion', defecto: 'cuenta',
+    visible: (c) => c.proveedor === 'claude-code' && (!visible || visible(c)),
+    opciones: [['cuenta', 'El de tu cuenta'], ['haiku', 'Haiku'], ['sonnet', 'Sonnet'], ['opus', 'Opus'], ['fable', 'Fable (puede pedir créditos)']],
   },
 ]
 /** Si el nodo llama a un modelo. */
@@ -157,7 +162,10 @@ export const TIPOS: Record<Tipo, Definicion> = {
   },
   fin: {
     etiqueta: 'Fin', resumen: 'Entrega el resultado', entrada: true, salidas: [], admiteNotas: false,
-    campos: [{ clave: 'resultado', etiqueta: 'Resultado', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true }],
+    campos: [
+      { clave: 'formato', etiqueta: 'Tipo de resultado', tipo: 'opcion', defecto: 'texto', opciones: FORMATOS, ayuda: 'El nodo con IA que escribe el resultado recibe este formato. Todo menos el texto se guarda también como archivo.' },
+      { clave: 'resultado', etiqueta: 'Resultado', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true },
+    ],
   },
 }
 

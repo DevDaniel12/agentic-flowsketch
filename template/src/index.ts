@@ -1,9 +1,10 @@
 // Ejecuta el flujo en la terminal: pregunta, pide aprobaciones y muestra el resultado.
+import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { Command, GraphRecursionError, INTERRUPT, isInterrupted } from '@langchain/langgraph'
 import type { Peticion } from './lib/aprobacion.ts'
-import { resultadoFinal } from './lib/estado.ts'
-import { cerrar, grafo, MAX_PASOS, PREGUNTA } from './grafo.ts'
+import { CARPETA, entregar } from './lib/salida.ts'
+import { cerrar, FORMATOS, grafo, MAX_PASOS, PREGUNTA } from './grafo.ts'
 
 // Un correo o una página no puede usar códigos de terminal para ocultar lo que se aprueba.
 const limpio = (t: string) => t.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')
@@ -58,7 +59,8 @@ async function ejecutar(): Promise<string> {
     }
     estado = await grafo.invoke(new Command({ resume: respuestas }), config)
   }
-  return resultadoFinal(estado)
+  const entregas = await entregar(estado, FORMATOS)
+  return entregas.map(({ titulo, texto, archivo, aviso }) => [...(entregas.length > 1 ? [`${titulo}:`] : []), texto, ...(aviso ? [`\nAviso: ${aviso}`] : []), ...(archivo ? [`\nGuardado en ${path.join(CARPETA, archivo)}`] : [])].join('\n')).join('\n\n')
 }
 
 try {

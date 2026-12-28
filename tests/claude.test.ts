@@ -150,3 +150,15 @@ for (const [respuesta, enviados] of [['no', 0], ['si', 1]] as const) {
     assert.equal(r.notas.filter((n) => n.metodo === 'POST' && n.url?.includes('gmail')).length, enviados, r.salida)
   })
 }
+
+test('usa el modelo elegido y explica si la cuenta no lo tiene', { timeout: 120_000 }, async (t) => {
+  const { mandar, visto } = await conFalso(t)
+  mandar({ dato: { result: 'x' } })
+  await new ChatClaudeCode('haiku').invoke('hola')
+  const { args } = await visto()
+  assert.equal(args[args.indexOf('--model') + 1], 'haiku')
+  await new ChatClaudeCode().invoke('hola')
+  assert.ok(!(await visto()).args.includes('--model'))
+  mandar({ dato: { is_error: true, api_error_status: 429, result: 'Fable 5.2 requires usage credits. Switch to another model' }, codigo: 1 })
+  await assert.rejects(new ChatClaudeCode('fable').invoke('hola'), /no puede usar el modelo elegido/)
+})

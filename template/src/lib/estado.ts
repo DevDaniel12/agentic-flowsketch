@@ -1,4 +1,4 @@
-import { Annotation, Command, Send, type LangGraphRunnableConfig } from '@langchain/langgraph'
+import { Annotation, Command, isGraphInterrupt, Send, type LangGraphRunnableConfig } from '@langchain/langgraph'
 import { enLinea } from './aprobacion.ts'
 
 /** Lo que ve un nodo. Cada camino lleva su propia copia, así que lo que pasa en otro a la vez no la cambia. */
@@ -119,9 +119,16 @@ export const trazar = (esperas: Record<string, string[]>) =>
         for (const c of llegan) caminos[clave(c)] = null
         camino = unirCaminos(llegan)
       }
-      const cambio = await hacer(camino, config)
+      // Por dónde va el flujo. Solo lo escucha el editor.
+      const avisar = (estado: string, mas: object = {}) => config.writer?.({ tipo: 'nodo', id: yo, estado, ...mas })
+      avisar('empieza')
+      const cambio = await hacer(camino, config).catch((error: unknown) => {
+        avisar(isGraphInterrupt(error) ? 'espera' : 'falla')
+        throw error
+      })
 
       caminos[clave(camino)] = null
+      if (!Object.keys(salidas).length) avisar('termina')
       if (!Object.keys(salidas).length) return new Command({ update: { caminos, resultados: { [yo]: { rama: camino.rama, titulo: nombre, texto: cambio.anterior ?? '' } } } })
       const destinos = salidas[cambio.ruta ?? 'salida']
       if (!destinos) throw new Error(`«${enLinea(nombre)}» eligió una salida que no existe.`)
@@ -144,6 +151,7 @@ export const trazar = (esperas: Record<string, string[]>) =>
         caminos[clave(trae)] = espera ? { en, trae } : { en }
         return espera ? en : new Send(en, trae)
       })
+      avisar('termina', { salida: cambio.ruta ?? 'salida', hacia: [...new Set(siguen.map((s) => s.en))] })
       return new Command({ update: { caminos }, goto })
     }
 
@@ -151,9 +159,9 @@ export const trazar = (esperas: Record<string, string[]>) =>
 export const empezar = (inicio: string) => ({ entrada }: { entrada: string }) =>
   new Send(inicio, { entrada, anterior: '', tarea: '', salidas: {}, vueltas: {}, rama: [0], paso: 0, guardado: {}, autor: { id: '', nombre: '' }, numero: 0 } satisfies Camino)
 
-/** Lo que entrega el flujo. Si acabó en varios Fin, los resultados de todos, cada uno con su nombre. */
-export function resultadoFinal(estado: typeof Estado.State): string {
-  const todos = Object.values(estado.resultados).sort(porRama)
+/** Lo que entregó cada Fin al que llegó el flujo, en el orden de sus caminos. */
+export function resultados(estado: typeof Estado.State): (Texto & { id: string })[] {
+  const todos = Object.entries(estado.resultados).map(([id, t]) => ({ id, ...t })).sort(porRama)
   if (!todos.length) throw new Error('El flujo terminó sin llegar a un Fin.')
-  return todos.length === 1 ? todos[0]!.texto : conTitulos(todos)
+  return todos
 }

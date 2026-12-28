@@ -22,6 +22,7 @@
     "@langchain/langgraph": "^1.8.2",
     "@langchain/mcp-adapters": "^2.0.3",
     "@langchain/openai": "^1.9.1",
+    "@playwright/mcp": "0.0.88",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",

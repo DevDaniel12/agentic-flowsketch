@@ -1,6 +1,6 @@
 // El estado del editor, en un solo sitio. Todo cambio del flujo pasa por `conFlujo`.
 import type { Connection, Edge, EdgeChangeset, Node, NodeChangeset } from '@xyflow/react'
-import { admiteVarias, configInicial, usaIA, MAX_RUTAS, REFERENCIA, revisarFlujo, salidasDe, TIPOS, type Conexion, type Flujo, type Lado, type Nodo, type Problema, type Salida, type Tipo, type Valor } from '../shared/flujo.ts'
+import { admiteVarias, configInicial, usaIA, MAX_RUTAS, REFERENCIA, revisarFlujo, salidasDe, TIPOS, type Conexion, type Config, type Flujo, type Lado, type Nodo, type Problema, type Salida, type Tipo, type Valor } from '../shared/flujo.ts'
 
 export type NodoVista = Node<Nodo, 'nodo'>
 type Punto = { x: number; y: number }
@@ -180,7 +180,7 @@ export function nodoNuevo(f: Flujo, tipo: Tipo, { x, y }: Punto): Nodo {
   return {
     id: libre(f.nodos.map((n) => n.id), (i) => `${tipo}_${i}`),
     nombre: libre(f.nodos.map((n) => igual(n.nombre)), (i) => (i === 1 ? TIPOS[tipo].etiqueta : `${TIPOS[tipo].etiqueta} ${i}`)),
-    tipo, x: Math.round(x), y: Math.round(y), config: configInicial(tipo), notas: '',
+    tipo, x: Math.round(x), y: Math.round(y), config: conModelo(configInicial(tipo), modeloComun(f)), notas: '',
   }
 }
 
@@ -245,13 +245,35 @@ export function ponerCampo(f: Flujo, id: string, clave: string, valor: Valor): F
       const defecto = configInicial(n.tipo)
       config.modelo = valor === 'anthropic' || valor === defecto.proveedor ? defecto.modelo! : ''
     }
+    // Una condición que pasa a usar IA empieza con el modelo de los demás nodos.
+    if (clave === 'regla' && valor === 'ia' && n.config.regla !== 'ia') return { config: conModelo(config, modeloComun(f)) }
     return { config }
   })
 }
 
-/** Pone el mismo proveedor en todos los nodos que usan IA. */
-export const usarProveedor = (f: Flujo, proveedor: string): Flujo =>
-  f.nodos.filter((n) => usaIA(n) && n.config.proveedor !== proveedor).reduce((g, n) => ponerCampo(g, n.id, 'proveedor', proveedor), f)
+const DE_MODELO = ['proveedor', 'modelo', 'modeloClaude'] as const
+type Modelo = Record<(typeof DE_MODELO)[number], Valor>
+/** Lo que comparten todos los nodos con IA. Falta lo que no es igual en todos. */
+export function modeloComun(f: Flujo): Partial<Modelo> {
+  const [uno, ...resto] = f.nodos.filter(usaIA)
+  return uno ? Object.fromEntries(DE_MODELO.filter((k) => resto.every((n) => n.config[k] === uno.config[k])).map((k) => [k, uno.config[k]!])) : {}
+}
+/** Un modelo solo vale con su proveedor: si los nodos usan varios, no se hereda nada. */
+const conModelo = (config: Config, comun: Partial<Modelo>): Config => ('proveedor' in config && DE_MODELO.every((k) => comun[k] !== undefined) ? { ...config, ...comun } : config)
+
+/** Cambia el proveedor o el modelo de todos los nodos con IA. */
+export const usarEnTodos = (f: Flujo, clave: keyof Modelo, valor: Valor): Flujo =>
+  f.nodos.filter((n) => usaIA(n) && n.config[clave] !== valor).reduce((g, n) => ponerCampo(g, n.id, clave, valor), f)
+export const usarProveedor = (f: Flujo, proveedor: string): Flujo => usarEnTodos(f, 'proveedor', proveedor)
+
+/** Los nodos que añadió la IA usan el modelo que la persona eligió para todos, salvo que les haya puesto otro. */
+export function heredarModelo(antes: Flujo, despues: Flujo): Flujo {
+  const comun = modeloComun(antes)
+  return { ...despues, nodos: despues.nodos.map((n) => {
+    const inicial = configInicial(n.tipo)
+    return antes.nodos.some((x) => x.id === n.id) || DE_MODELO.some((k) => n.config[k] !== inicial[k]) ? n : { ...n, config: conModelo(n.config, comun) }
+  }) }
+}
 
 /** Una línea de una lista y la posición que tenía, si ya estaba. */
 export type Elemento = { texto: string; antes?: number }

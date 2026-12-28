@@ -7,20 +7,21 @@ import Anthropic from '@anthropic-ai/sdk'
 import { Aviso, leerFlujo, nombreArchivo, renovarNombres, revisarFlujo, type Flujo } from '../shared/flujo.ts'
 import { crearProyecto, RAIZ } from './codigo.ts'
 import { dibujar, elegirIA, programar, type IA } from './ia.ts'
-import { buscarCambios, comprobar, escribirEntero, guardarProyecto } from './proyecto.ts'
+import { ejecutarProyecto, guardarDocumento, listarDocumentos, responder as responderEjecucion, type Programa, type Suceso } from './ejecutar.ts'
+import { buscarCambios, comprobar, escribirEntero, guardarProyecto, sinEnlaces } from './proyecto.ts'
 
 /** `instrucciones` permite que la IA adapte el código de un nodo. Apagado: la revisión de ese código todavía deja pasar órdenes ajenas. */
-type Opciones = { ia?: IA; datos?: string; dist?: string; instrucciones?: boolean; estaticos?: (p: IncomingMessage, r: ServerResponse) => void }
+type Opciones = { ia?: IA; datos?: string; dist?: string; instrucciones?: boolean; programa?: Programa; estaticos?: (p: IncomingMessage, r: ServerResponse) => void }
 
-async function leerCuerpo(p: IncomingMessage): Promise<Record<string, unknown>> {
+async function leerCuerpo(p: IncomingMessage, maximo = 2_000_000): Promise<Record<string, unknown>> {
   const partes: Buffer[] = []
   let total = 0
   for await (const parte of p) {
     total += (parte as Buffer).length
     // Se sigue leyendo sin guardar: cortar aquí cerraría la conexión antes de poder avisar.
-    if (total <= 2_000_000) partes.push(parte as Buffer)
+    if (total <= maximo) partes.push(parte as Buffer)
   }
-  if (total > 2_000_000) throw new Aviso('El flujo es demasiado grande.')
+  if (total > maximo) throw new Aviso(maximo > 2_000_000 ? 'El documento ocupa más de 25 MB.' : 'El flujo es demasiado grande.')
   try {
     const dato: unknown = JSON.parse(Buffer.concat(partes).toString('utf8'))
     if (dato && typeof dato === 'object') return dato as Record<string, unknown>
@@ -55,6 +56,9 @@ export async function hayQueConstruir(raiz: string): Promise<boolean> {
 
 const TIPOS_ARCHIVO: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' }
 
+/** La respuesta ya se envió. */
+const RESPONDIDO = Symbol('respondido')
+
 const TEXTO = { 'Content-Type': 'text/plain; charset=utf-8' }
 
 function falloAlServir(error: NodeJS.ErrnoException, r: ServerResponse): void {
@@ -78,15 +82,15 @@ async function servirDist(base: string, p: IncomingMessage, r: ServerResponse): 
   r.end(datos)
 }
 
-export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist'), instrucciones = false, estaticos = (p, r) => void servirDist(dist, p, r).catch((e) => falloAlServir(e, r)) }: Opciones = {}) {
-  const flujos = path.join(datos, 'flujos')
-  const proyectos = path.join(datos, 'proyectos')
+export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist'), instrucciones = false, programa, estaticos = (p, r) => void servirDist(dist, p, r).catch((e) => falloAlServir(e, r)) }: Opciones = {}) {
+  const flujos = path.resolve(datos, 'flujos')
+  const proyectos = path.resolve(datos, 'proyectos')
   const conIA = (): IA => {
     if (!ia) throw new Aviso('No hay ninguna IA conectada. Define ANTHROPIC_API_KEY o instala Claude Code, y reinicia FlowSketch.')
     return ia
   }
 
-  async function api(p: IncomingMessage, ruta: string, senal: AbortSignal): Promise<unknown> {
+  async function api(p: IncomingMessage, r: ServerResponse, ruta: string, senal: AbortSignal): Promise<unknown> {
     if (p.method === 'GET' && ruta === '/api/estado') return { ia: ia?.nombre ?? null }
     if (p.method === 'GET' && ruta === '/api/flujos') {
       const archivos = (await readdir(flujos).catch(siNoExiste((): string[] => []))).filter((a) => /^[a-z0-9-]+\.json$/.test(a))
@@ -97,8 +101,22 @@ export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist')
     }
     const uno = ruta.match(/^\/api\/flujos\/([a-z0-9-]+)$/)
     if (p.method === 'GET' && uno) return leerGuardado(path.join(flujos, `${uno[1]}.json`))
+    const resultado = ruta.match(/^\/api\/resultados\/([a-z0-9-]+)\/(r-[a-z0-9-]+\.[a-z0-9]{1,5})$/)
+    if (p.method === 'GET' && resultado) {
+      const [, proyecto, nombre] = resultado as unknown as [string, string, string]
+      await sinEnlaces(path.join(proyectos, proyecto), `resultados/${nombre}`)
+      const datos = await readFile(path.join(proyectos, proyecto, 'resultados', nombre)).catch(siNoExiste(() => null))
+      if (!datos) return undefined
+      // Siempre se descarga: un resultado con HTML no debe abrirse como si fuera parte de FlowSketch.
+      r.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${nombre.slice(2)}"`, 'Cache-Control': 'no-store' }).end(datos)
+      return RESPONDIDO
+    }
     if (p.method !== 'POST') return undefined
-    const cuerpo = await leerCuerpo(p)
+    const cuerpo = await leerCuerpo(p, ruta === '/api/documentos' ? 36_000_000 : undefined)
+    if (ruta === '/api/responder') {
+      responderEjecucion(cuerpo.ejecucion, cuerpo.id, cuerpo.aprobado)
+      return {}
+    }
     const flujo = leerFlujo(cuerpo.flujo)
 
     if (ruta === '/api/flujos') {
@@ -109,6 +127,26 @@ export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist')
       await mkdir(flujos, { recursive: true })
       await escribirEntero(destino, `${JSON.stringify(flujo, null, 2)}\n`)
       return { archivo: nombre }
+    }
+    if (ruta === '/api/documentos') return cuerpo.nombre === undefined ? listarDocumentos(flujo, proyectos) : guardarDocumento(flujo, proyectos, { carpeta: cuerpo.carpeta, nombre: cuerpo.nombre, datos: cuerpo.datos })
+    if (ruta === '/api/ejecutar') {
+      const { entrada } = cuerpo
+      if (typeof entrada !== 'string' || !entrada.trim()) throw new Aviso('Escribe algo para empezar.')
+      // Una línea de JSON por suceso. Hasta el primero, un fallo se responde como en el resto de la API.
+      const emitir = (s: Suceso) => {
+        if (r.destroyed) return
+        if (!r.headersSent) r.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' })
+        r.write(`${JSON.stringify(s)}\n`)
+      }
+      try {
+        await ejecutarProyecto(flujo, proyectos, { entrada: entrada.slice(0, 200_000), reconectar: cuerpo.reconectar === true }, emitir, senal, programa)
+      } catch (error) {
+        if (!r.headersSent || senal.aborted) throw error
+        if (!(error instanceof Aviso)) console.error(error)
+        emitir({ tipo: 'error', mensaje: error instanceof Aviso ? error.message : 'Algo falló en FlowSketch. El detalle está en la terminal.' })
+      }
+      r.end()
+      return RESPONDIDO
     }
     if (ruta === '/api/dibujar') {
       if (typeof cuerpo.peticion !== 'string' || !cuerpo.peticion.trim()) throw new Aviso('Escribe qué quieres que haga el flujo.')
@@ -157,7 +195,8 @@ export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist')
     const corte = new AbortController()
     r.on('close', () => { if (!r.writableFinished) corte.abort() })
     try {
-      const dato = await api(p, ruta, corte.signal)
+      const dato = await api(p, r, ruta, corte.signal)
+      if (dato === RESPONDIDO) return
       responder(dato === undefined ? 404 : 200, dato ?? { error: 'No existe.' })
     } catch (error) {
       if (esCancelacion(error, p, corte.signal)) return
