@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { EJEMPLOS, vacio } from '../shared/ejemplos.ts'
 import type { Flujo } from '../shared/flujo.ts'
-import { separarOrigenes } from '../shared/origenes.ts'
+import { leerOrigen, separarOrigenes, usaDrive } from '../shared/origenes.ts'
 import { abrirFlujo, crearCodigo, dibujarFlujo, listarFlujos, mensajeDe, type Codigo, type Guardado } from './api.ts'
 import { Icono } from './iconos.tsx'
 
@@ -89,13 +89,16 @@ function Copiar({ texto, que }: { texto: string; que: string }) {
 
 function pasos(f: Flujo, carpeta: string): ReactNode[] {
   const servicios = f.nodos.filter((n) => n.tipo === 'herramienta').map((n) => n.config.servicio)
-  const google = servicios.includes('gmail') || servicios.includes('drive')
-  const carpetas = separarOrigenes(f.nodos.filter((n) => n.tipo === 'documentos').map((n) => String(n.config.origen)).join('\n'))
+  const origenes = [...new Set(f.nodos.filter((n) => n.tipo === 'documentos').flatMap((n) => separarOrigenes(String(n.config.origen))))]
+  const google = servicios.includes('gmail') || servicios.includes('drive') || usaDrive(origenes)
+  const enProyecto = origenes.filter((o) => { const r = leerOrigen(o); return typeof r !== 'string' && r.tipo === 'carpeta' && !r.absoluta })
+  const deFuera = origenes.filter((o) => !enProyecto.includes(o))
   return [
     <>Abre una terminal en la carpeta: <code>cd "{carpeta}"</code></>,
     <>Instala lo necesario: <code>npm install</code></>,
     <>Duplica <code>.env.example</code>, llama <code>.env</code> a la copia y completa ahí tus claves.</>,
-    ...carpetas.map((c) => <>Pon tus documentos en <code>{c}</code>, dentro de esa carpeta.</>),
+    ...enProyecto.map((c) => <>Pon tus documentos en <code>{c}</code>, dentro de esa carpeta.</>),
+    ...deFuera.map((o) => <>El flujo también leerá <code>{o}</code>. Comprueba que quieres que lo haga.</>),
     ...(google ? [<>Prepara el acceso a Google como explica el <code>README.md</code> y conecta tu cuenta: <code>npm run google</code></>] : []),
     ...(servicios.includes('web') ? [<>Ten Google Chrome instalado.</>] : []),
     <>Ejecuta el flujo: <code>npm start</code></>,

@@ -475,7 +475,7 @@ decidir(modelo, pregunta: string, texto: string): Promise<boolean>
 elegir(modelo, rutas: string[], criterio: string, texto: string): Promise<string>
 evaluar(modelo, criterio: string, texto: string): Promise<{ cumple: boolean; comentarios: string }>
 repartir(modelo, trabajadores: string[], maximo: number, objetivo: string): Promise<Tarea[]>
-buscarDocumentos(origenes: string[], consulta: string, maximo: number): Promise<string>
+buscarDocumentos(origenes: string[], consulta: string, maximo: number, leerDrive?): Promise<string>
 usarHerramientas(modelo, herramientas, instruccion: string, config): Promise<string>
 Tarea = { trabajador: number; tarea: string }, donde trabajador es su posición en la lista de trabajadores
 EstadoFlujo = { entrada: string; anterior: string; tarea: string; salidas: Record<string, string>; vueltas: Record<string, number> }, donde las claves de salidas y vueltas son paso_<id>`

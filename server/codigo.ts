@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { analizarCaminos, Aviso, limitePasos, revisarFlujo, salidasDe, separarRutas, traducirReferencias, nombreArchivo, type Flujo, type Nodo } from '../shared/flujo.ts'
-import { separarOrigenes } from '../shared/origenes.ts'
+import { leerOrigen, MAX_ORIGENES, separarOrigenes, usaDrive } from '../shared/origenes.ts'
 
 export const RAIZ = path.resolve(import.meta.dirname, '..')
 const VERSIONES = JSON.parse(readFileSync(path.join(RAIZ, 'package.json'), 'utf8')).dependencies as Record<string, string>
@@ -19,6 +19,9 @@ const usaModelo = (n: Nodo) => ['modelo', 'herramienta', 'rutas', 'evaluador', '
 /** El nombre de un nodo en el código: su función, su sitio en el grafo y su resultado. El prefijo evita choques con nombres de LangGraph o de JavaScript. */
 export const nombreFuncion = (id: string) => `paso_${id}`
 const comentario = (t: string) => t.replace(/[\r\n\u2028\u2029]+/g, ' ')
+const origenesDe = (n: Nodo) => (n.tipo === 'documentos' ? separarOrigenes(String(n.config.origen)) : [])
+/** Un texto literal en el README: no puede cerrar las comillas invertidas ni empezar otra línea. */
+export const literal = (t: string) => `\`${t.replace(/[`\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')}\``
 
 function modelo(n: Nodo): string {
   const { clase } = PROVEEDORES[n.config.proveedor as Proveedor]
@@ -40,7 +43,7 @@ export function funcionDe(n: Nodo, f: Flujo): string {
       case 'prompt': return `return contenido(${id}, ${plantilla('texto')})`
       case 'fin': return `return contenido(${id}, ${plantilla('resultado')})`
       case 'modelo': return `return contenido(${id}, await preguntar(${modelo(n)}, ${plantilla('sistema')}, ${plantilla('mensaje')}))`
-      case 'documentos': return `return contenido(${id}, await buscarDocumentos(${JSON.stringify(separarOrigenes(String(n.config.origen)))}, ${plantilla('consulta')}, ${n.config.maximo}))`
+      case 'documentos': return `return contenido(${id}, await buscarDocumentos(${JSON.stringify(origenesDe(n))}, ${plantilla('consulta')}, ${n.config.maximo}${usaDrive(origenesDe(n)) ? ', leerDrive' : ''}))`
       case 'aprobacion': return `return decision(${id}, pedirAprobacion(${JSON.stringify(n.nombre)}, ${plantilla('mensaje')}))`
       case 'herramienta': {
         const herramientas = n.config.servicio === 'web' ? `await navegador(${JSON.stringify(n.config.permisoWeb)})` : `${n.config.servicio}(${JSON.stringify(n.config.permiso)})`
@@ -91,6 +94,7 @@ export function crearGrafo(f: Flujo, propias: Record<string, string> = {}): stri
     ...(proveedores.has('openai') ? [`import { ChatOpenAI } from '@langchain/openai'`] : []),
     ...(hay('aprobacion') ? [`import { pedirAprobacion } from './lib/aprobacion.ts'`] : []),
     ...(hay('documentos') ? [`import { buscarDocumentos } from './lib/documentos.ts'`] : []),
+    ...(usaDrive(f.nodos.flatMap(origenesDe)) ? [`import { leerDrive } from './lib/documentos-drive.ts'`] : []),
     ...(servicios.has('drive') ? [`import { drive } from './lib/drive.ts'`] : []),
     `import { ${deEstado.join(', ')} } from './lib/estado.ts'`,
     ...(servicios.has('gmail') ? [`import { gmail } from './lib/gmail.ts'`] : []),
@@ -139,12 +143,17 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   if (problemas.length) throw new Aviso(problemas[0]!.mensaje)
   const herramientas = f.nodos.filter((n) => n.tipo === 'herramienta')
   const servicios = new Set(herramientas.map((n) => String(n.config.servicio)))
-  const usaGoogle = servicios.has('gmail') || servicios.has('drive')
-  const proveedores = new Set(f.nodos.filter(usaModelo).map((n) => n.config.proveedor as Proveedor))
   const documentos = f.nodos.filter((n) => n.tipo === 'documentos')
+  const muchos = documentos.find((n) => origenesDe(n).length > MAX_ORIGENES)
+  if (muchos) throw new Aviso(`«${muchos.nombre}» tiene demasiadas carpetas y enlaces (máximo ${MAX_ORIGENES}).`)
+  const origenes = [...new Set(documentos.flatMap(origenesDe))]
+  const documentosDrive = usaDrive(origenes)
+  const usaGoogle = servicios.has('gmail') || servicios.has('drive') || documentosDrive
+  const proveedores = new Set(f.nodos.filter(usaModelo).map((n) => n.config.proveedor as Proveedor))
 
-  const libs = ['aprobacion', 'estado', ...(proveedores.size ? ['modelo'] : []), ...(documentos.length ? ['documentos'] : []), ...(documentos.length || servicios.has('drive') ? ['pdf'] : []), ...(servicios.size ? ['herramienta'] : []),
-    ...(usaGoogle ? ['google'] : []), ...(servicios.has('gmail') ? ['gmail', 'html'] : []), ...(servicios.has('drive') ? ['drive'] : []), ...(servicios.has('web') ? ['navegador'] : [])]
+  const libs = ['aprobacion', 'estado', ...(proveedores.size ? ['modelo'] : []), ...(documentos.length ? ['documentos'] : []), ...(documentosDrive ? ['documentos-drive'] : []), ...(documentos.length || servicios.has('web') ? ['direcciones'] : []),
+    ...(documentos.length || servicios.has('drive') ? ['pdf'] : []), ...(documentos.length || servicios.has('gmail') ? ['html'] : []), ...(servicios.size ? ['herramienta'] : []),
+    ...(usaGoogle ? ['google'] : []), ...(servicios.has('gmail') ? ['gmail'] : []), ...(servicios.has('drive') ? ['drive'] : []), ...(servicios.has('web') ? ['navegador'] : [])]
   const base = (r: string) => readFileSync(path.join(RAIZ, 'template', r), 'utf8').replaceAll('\r\n', '\n')
 
   const deps = ['@langchain/core', '@langchain/langgraph', ...[...proveedores].map((p) => PROVEEDORES[p].paquete), ...(servicios.size ? ['langchain', 'zod'] : []),
@@ -166,15 +175,19 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
     '', '# LangSmith guarda cada ejecución, con sus textos, en un servicio externo',
     `LANGSMITH_TRACING=${f.langsmith}`, ...(f.langsmith ? ['LANGSMITH_API_KEY=', `LANGSMITH_PROJECT=${slug}`] : []),
   ].join('\n').trimStart()
-  const apis = [servicios.has('gmail') && 'Gmail API', servicios.has('drive') && 'Google Drive API'].filter(Boolean).join(' y ')
+  const apis = [servicios.has('gmail') && 'Gmail API', (servicios.has('drive') || documentosDrive) && 'Google Drive API'].filter(Boolean).join(' y ')
+  const esDelProyecto = (o: string) => { const r = leerOrigen(o); return typeof r !== 'string' && r.tipo === 'carpeta' && !r.absoluta }
+  const enProyecto = origenes.filter(esDelProyecto)
+  const deFuera = origenes.filter((o) => !esDelProyecto(o))
   const pasos = [
     'Instala lo necesario: `npm install`', 'Copia `.env.example` como `.env` y completa las claves.',
-    ...(documentos.length ? [`Pon tus PDF, Markdown o textos en ${[...new Set(documentos.flatMap((n) => separarOrigenes(String(n.config.origen))).map((o) => `\`${o}/\``))].join(' y ')}.`] : []),
+    ...(enProyecto.length ? [`Pon tus PDF, Markdown o textos en ${enProyecto.map(literal).join(' y ')}.`] : []),
+    ...(deFuera.length ? [`El flujo también lee ${deFuera.map(literal).join(' y ')}. Comprueba que quieres que lo haga.`] : []),
     ...(usaGoogle ? [`En Google Cloud, crea un proyecto, activa ${apis}, configura la pantalla de consentimiento y crea un cliente OAuth de tipo «App de escritorio». Pon sus datos en \`.env\`. [Guía paso a paso](https://github.com/DevDaniel12/agentic-flowsketch/blob/main/docs/google.md)`, 'Conecta tu cuenta: `npm run google`'] : []),
     ...(servicios.has('web') ? ['Ten Google Chrome instalado.'] : []),
     'Ejecuta el flujo: `npm start`',
   ]
-  const alcances = [...new Set(herramientas.flatMap((n) => ALCANCES[String(n.config.servicio)]?.[String(n.config.permiso)] ?? []))]
+  const alcances = [...new Set([...herramientas.flatMap((n) => ALCANCES[String(n.config.servicio)]?.[String(n.config.permiso)] ?? []), ...(documentosDrive ? ALCANCES.drive!.leer! : [])])]
 
   return {
     'package.json': `${JSON.stringify(paquete, null, 2)}\n`,
@@ -184,7 +197,8 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
     'README.md': `# ${comentario(f.nombre)}\n\nProyecto LangGraph creado con FlowSketch. Necesita Node.js 22.18 o posterior.\n\n${pasos.map((p, i) => `${i + 1}. ${p}`).join('\n')}\n\nEl flujo está en \`src/grafo.ts\`.${servicios.size ? ' Enviar, modificar, borrar, pulsar y escribir siempre te piden aprobación.' : ''}\n`,
     'src/index.ts': base('src/index.ts'),
     'src/grafo.ts': crearGrafo(f, propias),
-    ...Object.fromEntries(libs.map((l) => [`src/lib/${l}.ts`, base(`src/lib/${l}.ts`)])),
+    ...Object.fromEntries(libs.map((l) => [`src/lib/${l}.ts`, base(`src/lib/${l}.ts`).replace("'../../../shared/", "'./")])),
+    ...(documentos.length ? { 'src/lib/origenes.ts': base('../shared/origenes.ts') } : {}),
     ...(usaGoogle ? {
       'src/google-login.ts': base('src/google-login.ts'),
       'src/lib/permisos.ts': `// Los permisos mínimos que necesita este flujo.\nexport const PERMISOS = ${JSON.stringify(alcances.map((a) => `https://www.googleapis.com/auth/${a}`), null, 2)}\n`,

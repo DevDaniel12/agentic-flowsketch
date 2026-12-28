@@ -12,7 +12,8 @@ import { Annotation, Command, INTERRUPT, MemorySaver, START, StateGraph } from '
 import { MCPAdapter } from '@langchain/mcp-adapters'
 import { crearProyecto, RAIZ } from '../server/codigo.ts'
 import { EJEMPLOS } from '../shared/ejemplos.ts'
-import { cerrarNavegador, direccionPermitida, navegador } from '../template/src/lib/navegador.ts'
+import { direccionPermitida } from '../template/src/lib/direcciones.ts'
+import { cerrarNavegador, navegador } from '../template/src/lib/navegador.ts'
 
 const PUBLICA = '93.184.215.14'
 const NOMBRES: Record<string, string[]> = { 'sitio.test': [PUBLICA], 'otro.test': [PUBLICA], 'seis.test': ['2606:2800:21f::1'], 'interno.test': ['192.168.1.1'], 'mixto.test': [PUBLICA, '10.0.0.1'], 'seis-local.test': ['fd00::1'], 'mapeada.test': ['::ffff:127.0.0.1'],

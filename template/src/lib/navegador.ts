@@ -1,4 +1,3 @@
-import dns from 'node:dns/promises'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import http from 'node:http'
@@ -10,6 +9,7 @@ import { MCPAdapter } from '@langchain/mcp-adapters'
 import { tool } from 'langchain'
 import { z } from 'zod'
 import { acortar, enLinea as unaLinea, pedirAprobacion, RECHAZADO } from './aprobacion.ts'
+import { direccionPermitida, fijarIps, ipsPublicas } from './direcciones.ts'
 import { comoDatos } from './herramienta.ts'
 
 const NO_PERMITIDA = 'Solo se pueden abrir páginas públicas con http o https. Esta dirección no lo es, o el sitio no existe.'
@@ -17,37 +17,13 @@ const FUERA = 'La página no se pudo abrir o llevó a una dirección que no es p
 const HECHA = 'La acción se envió y pudo hacerse, pero no se ve el resultado. No la repitas: pide a la persona que lo compruebe.\n'
 const COLGADA = 'La página dejó el navegador sin responder o es demasiado grande, así que se cerró. No abras esa página otra vez. Para seguir, abre otra dirección.'
 
-// ── Direcciones ──
-
-const PRIVADAS = new net.BlockList()
-for (const red of ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.0.0.0/24', '192.0.2.0/24', '192.88.99.0/24',
-  '192.168.0.0/16', '198.18.0.0/15', '198.51.100.0/24', '203.0.113.0/24', '224.0.0.0/4', '240.0.0.0/4', '2001::/23', '2001:db8::/32', '2002::/16', '3fff::/20']) {
-  const [ip, bits] = red.split('/')
-  PRIVADAS.addSubnet(ip!, Number(bits), ip!.includes(':') ? 'ipv6' : 'ipv4')
-}
-const PUBLICAS_V6 = new net.BlockList()
-PUBLICAS_V6.addSubnet('2000::', 3, 'ipv6')
-type Ip = { address: string; family: number }
-const esPublica = ({ address, family }: Ip) => (family === 4 ? !PRIVADAS.check(address, 'ipv4') : PUBLICAS_V6.check(address, 'ipv6') && !PRIVADAS.check(address, 'ipv6'))
-
-/** Las direcciones IP de un sitio público, o una lista vacía si no se permite. `URL` ya convierte a la forma normal las IPv4 en decimal, octal o hexadecimal. */
-async function ipsPublicas(direccion: string): Promise<Ip[]> {
-  if (!URL.canParse(direccion)) return []
-  const { protocol, hostname, username, password } = new URL(direccion)
-  const sitio = hostname.replace(/\.$/, '')
-  if (!['http:', 'https:'].includes(protocol) || username || password || sitio.startsWith('[') || !sitio.includes('.')) return []
-  if (/\.(localhost|local|internal|lan|home|home\.arpa)$/.test(sitio)) return []
-  const ips: Ip[] = net.isIPv4(sitio) ? [{ address: sitio, family: 4 }] : await dns.lookup(sitio, { all: true }).catch(() => [])
-  return ips.every(esPublica) ? ips : []
-}
-export const direccionPermitida = async (direccion: string): Promise<boolean> => (await ipsPublicas(direccion)).length > 0
+// ── Red ──
 
 /**
  * Las páginas que abre el navegador pasan por aquí, también las redirecciones, los enlaces y los marcos.
  * Se conecta a las mismas IP que revisó, para que un sitio no pueda cambiarlas entre la revisión y la conexión.
  */
 async function abrirFiltro(): Promise<{ puerto: number; cerrar: () => void }> {
-  const fija = (ips: Ip[]) => ((_sitio, opciones, listo) => (opciones.all ? listo(null, ips) : listo(null, ips[0]!.address, ips[0]!.family))) as net.LookupFunction
   // Son de cada conexión y no se copian. Además, un sitio puede mandarlas mal para que `writeHead` falle.
   const propias = /^(connection|keep-alive|proxy-.*|te|trailer|transfer-encoding|upgrade)$/i
   const copiar = (h: http.IncomingHttpHeaders) => Object.fromEntries(Object.entries(h).filter(([k]) => !propias.test(k)))
@@ -57,7 +33,7 @@ async function abrirFiltro(): Promise<{ puerto: number; cerrar: () => void }> {
     if (respuesta.destroyed) return
     if (!ips.length) return void respuesta.writeHead(403).end()
     const { hostname, port, pathname, search } = new URL(peticion.url!)
-    const salida = http.request({ hostname, port: port || 80, path: pathname + search, method: peticion.method, headers: copiar(peticion.headers), lookup: fija(ips) }, (r) => {
+    const salida = http.request({ hostname, port: port || 80, path: pathname + search, method: peticion.method, headers: copiar(peticion.headers), lookup: fijarIps(ips) }, (r) => {
       r.on('error', () => respuesta.destroy())
       try {
         respuesta.writeHead(r.statusCode!, copiar(r.headers))
@@ -79,7 +55,7 @@ async function abrirFiltro(): Promise<{ puerto: number; cerrar: () => void }> {
     if (cliente.destroyed) return
     if (!ips.length) return void cliente.end('HTTP/1.1 403 Forbidden\r\n\r\n')
     const { hostname, port } = new URL(destino)
-    const remoto = net.connect({ host: hostname, port: Number(port || 443), lookup: fija(ips) }, () => {
+    const remoto = net.connect({ host: hostname, port: Number(port || 443), lookup: fijarIps(ips) }, () => {
       cliente.write('HTTP/1.1 200 Connection Established\r\n\r\n')
       remoto.write(resto)
       remoto.pipe(cliente)
