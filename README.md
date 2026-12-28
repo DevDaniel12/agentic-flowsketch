@@ -10,7 +10,7 @@ Un plugin de [Orca](https://github.com/stablyai/orca) para dibujar flujos de IA 
 - Ocho nodos: Inicio, Prompt, Modelo, Búsqueda en documentos, Herramienta, Condición, Aprobación humana y Fin.
 - Un cuadro de texto para que la IA dibuje o cambie el flujo.
 - Creación y comprobación del código.
-- Búsqueda en PDF, Markdown y texto de una carpeta del proyecto.
+- Búsqueda en PDF, Markdown y texto de tus carpetas, en páginas públicas y en Google Drive.
 - Conexiones con herramientas externas: Gmail, Google Drive y navegación web.
 - LangSmith opcional, apagado por defecto.
 

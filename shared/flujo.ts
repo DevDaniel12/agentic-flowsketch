@@ -68,10 +68,10 @@ export const TIPOS: Record<Tipo, Definicion> = {
     ],
   },
   documentos: {
-    etiqueta: 'Documentos', resumen: 'Busca en PDF, Markdown y texto de una carpeta', entrada: true,
+    etiqueta: 'Documentos', resumen: 'Busca en tus carpetas, en páginas públicas o en Google Drive', entrada: true,
     salidas: [['salida', '']], admiteNotas: true,
     campos: [
-      { clave: 'origen', etiqueta: 'Carpetas', tipo: 'lista', defecto: 'documentos', ayuda: 'Una por línea. Dentro del proyecto creado.' },
+      { clave: 'origen', etiqueta: 'Carpetas o enlaces', tipo: 'lista', defecto: '', ayuda: 'Uno por línea: la ruta de una carpeta, una página pública o un enlace de Google Drive.' },
       { clave: 'consulta', etiqueta: 'Qué buscar', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true },
       { clave: 'maximo', etiqueta: 'Fragmentos', tipo: 'numero', defecto: 5, min: 1, max: 20 },
     ],
