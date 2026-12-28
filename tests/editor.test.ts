@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { EJEMPLOS } from '../shared/ejemplos.ts'
 import { configInicial, leerFlujo, type Flujo } from '../shared/flujo.ts'
-import { abrir, conectar, configurar, nodoNuevo, nombreMalo, reducir } from '../web/estado.ts'
+import { abrir, conectar, configurar, hayCambios, nodoNuevo, nombreMalo, reducir } from '../web/estado.ts'
 
 const base = (): Flujo => leerFlujo({
   id: 'prueba', nombre: 'Prueba', langsmith: false,
@@ -28,6 +28,20 @@ test('dejar un nombre repetido o reservado no cambia las referencias de otros no
     const e = reducir(abrir(f, true), { tipo: 'renombrar', id: 'b', nombre: 'Otro' })
     assert.equal(texto(e.flujo, 'b'), '{{Uno}} {{entrada}}')
   }
+})
+
+test('lo que dibuja la IA se puede deshacer y no toca lo guardado', () => {
+  const antes = abrir(base(), true)
+  const nuevo: Flujo = { ...antes.flujo, nodos: antes.flujo.nodos.slice(0, 2) }
+  const despues = reducir({ ...antes, seleccion: ['b'] }, { tipo: 'redibujar', flujo: nuevo })
+  assert.deepEqual([despues.flujo, despues.guardado, despues.enDisco, despues.seleccion], [nuevo, antes.flujo, true, []])
+  assert.ok(hayCambios(despues))
+  assert.notEqual(despues.apertura, antes.apertura)
+  const deshecho = reducir(despues, { tipo: 'redibujar', flujo: antes.flujo })
+  assert.equal(deshecho.flujo, antes.flujo)
+  assert.ok(!hayCambios(deshecho))
+  // Una respuesta que llega cuando ya hay otro flujo abierto no lo reemplaza.
+  assert.equal(reducir(antes, { tipo: 'redibujar', flujo: { ...nuevo, id: 'otro' } }), antes)
 })
 
 test('un nombre vacío, repetido o reservado se rechaza', () => {
