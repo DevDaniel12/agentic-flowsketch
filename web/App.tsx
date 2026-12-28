@@ -3,12 +3,14 @@ import { useDeferredValue, useEffect, useEffectEvent, useLayoutEffect, useMemo, 
 import { vacio } from '../shared/ejemplos.ts'
 import type { Flujo, Problema } from '../shared/flujo.ts'
 import { guardarFlujo, mensajeDe, pedirEstado } from './api.ts'
-import { DialogoAbrir, DialogoCodigo, DialogoDescartar, DialogoDibujar, DialogoFalta } from './Dialogos.tsx'
-import { abrir, hayCambios, problemasDe, reducir } from './estado.ts'
+import { DialogoAbrir, DialogoDescartar, DialogoDibujar, DialogoFalta } from './Dialogos.tsx'
+import { useEjecucion } from './ejecucion.ts'
+import { PanelEjecucion } from './Ejecucion.tsx'
+import { abrir, hayCambios, heredarModelo, problemasDe, reducir } from './estado.ts'
 import { Lienzo, Paleta } from './Lienzo.tsx'
 import { Panel } from './Panel.tsx'
 
-type Dialogo = { tipo: 'abrir' } | { tipo: 'descartar'; seguir: () => void } | { tipo: 'codigo'; flujo: Flujo } | { tipo: 'dibujar' } | { tipo: 'falta'; problemas: Problema[] }
+type Dialogo = { tipo: 'abrir' } | { tipo: 'descartar'; seguir: () => void } | { tipo: 'dibujar' } | { tipo: 'falta'; problemas: Problema[] }
 
 export function App() {
   const [editor, enviar] = useReducer(reducir, undefined, () => abrir(vacio(), false))
@@ -24,7 +26,8 @@ export function App() {
   const revisado = useDeferredValue(flujo)
   const problemas = useMemo(() => problemasDe(revisado), [revisado])
   const ultimo = useRef(flujo)
-  useLayoutEffect(() => { ultimo.current = flujo }, [flujo])
+  const sinGuardar = useRef(true)
+  useLayoutEffect(() => { ultimo.current = flujo; sinGuardar.current = cambios || !editor.enDisco })
   const cerrar = () => setDialogo(undefined)
 
   useEffect(() => { pedirEstado().then((e) => setIA(e.ia), () => setIA(false)) }, [])
@@ -42,27 +45,31 @@ export function App() {
   const avisar = (e: unknown) => setError(`No se guardó el flujo. ${mensajeDe(e)} Tus cambios siguen en esta pestaña: no la cierres.`)
   const guardarAqui = () => void guardar().catch(avisar)
   // Un proyecto sin su flujo guardado no se podría volver a crear desde el editor.
-  const crear = async () => {
+  const guardado = async () => {
+    let f = ultimo.current
+    // Si se edita mientras se guarda, se guarda otra vez: el código sale siempre de lo que se ve.
+    if (sinGuardar.current) do { f = ultimo.current; await guardar(f) } while (f !== ultimo.current)
+    return f
+  }
+  const control = useEjecucion(guardado)
+  const enMarcha = control.ejecucion?.fase === 'marcha'
+  const crear = () => {
     const faltan = problemasDe(flujo)
-    if (faltan.length) return setDialogo({ tipo: 'falta', problemas: faltan })
-    try {
-      let f = flujo
-      // Si se edita mientras se guarda, se guarda otra vez: el código sale siempre de lo que se ve.
-      if (cambios || !editor.enDisco) do { f = ultimo.current; await guardar(f) } while (f !== ultimo.current)
-      setDialogo({ tipo: 'codigo', flujo: f })
-    } catch (e) { avisar(e) }
+    if (faltan.length) setDialogo({ tipo: 'falta', problemas: faltan })
+    else void control.preparar()
   }
 
   /** `despues` es el diálogo que sigue, si hay alguno. */
   const elegir = (nuevo: Flujo, enDisco: boolean, despues?: Dialogo) => {
-    const seguir = () => { enviar({ tipo: 'abrir', flujo: nuevo, enDisco }); setError(''); setDibujo(undefined); setDialogo(despues) }
+    const seguir = () => { control.cerrar(); enviar({ tipo: 'abrir', flujo: nuevo, enDisco }); setError(''); setDibujo(undefined); setDialogo(despues) }
     if (cambios) setDialogo({ tipo: 'descartar', seguir })
     else seguir()
   }
 
   const alDibujar = (despues: Flujo, explicacion: string) => {
-    enviar({ tipo: 'redibujar', flujo: despues })
-    setDibujo({ antes: flujo, despues, explicacion })
+    const f = heredarModelo(flujo, despues)
+    enviar({ tipo: 'redibujar', flujo: f })
+    setDibujo({ antes: flujo, despues: f, explicacion })
     cerrar()
   }
 
@@ -104,7 +111,7 @@ export function App() {
         <button type="button" onClick={() => setDialogo({ tipo: 'abrir' })}>Abrir</button>
         <button type="button" disabled={!ia} title={ia === null ? 'No hay ninguna IA conectada' : 'Describe el flujo o un cambio con tus palabras'} onClick={() => setDialogo({ tipo: 'dibujar' })}>Dibujar con IA</button>
         <button type="button" disabled={guardando} onClick={guardarAqui} title="Ctrl+S">Guardar</button>
-        <button type="button" className="principal" disabled={guardando} title="Guarda el flujo y crea su proyecto" onClick={() => void crear()}>Crear código</button>
+        <button type="button" className="principal" disabled={guardando || enMarcha} title="Crea el código, lo ejecuta y muestra el resultado" onClick={crear}>Crear y ejecutar</button>
       </header>
       {error && <div className="aviso-error" role="alert"><span>{error}</span><button type="button" className="cerrar" aria-label="Cerrar el aviso" onClick={() => setError('')}>×</button></div>}
       {dibujo && flujo !== dibujo.antes && (
@@ -117,7 +124,10 @@ export function App() {
       <ReactFlowProvider key={editor.apertura}>
         <div className="zona">
           <Paleta editor={editor} enviar={enviar} />
-          <Lienzo editor={editor} enviar={enviar} bloqueado={!!dialogo} problemas={problemas} />
+          <div className="centro">
+            <Lienzo editor={editor} enviar={enviar} bloqueado={!!dialogo} problemas={problemas} marcha={control.ejecucion?.marcha} />
+            <PanelEjecucion control={control} flujo={flujo} />
+          </div>
           <Panel editor={editor} enviar={enviar} ia={ia} problemas={problemas} />
         </div>
       </ReactFlowProvider>
@@ -125,7 +135,6 @@ export function App() {
       {dialogo?.tipo === 'descartar' && <DialogoDescartar nombre={flujo.nombre} guardar={guardar} avisar={avisar} seguir={dialogo.seguir} cerrar={cerrar} />}
       {dialogo?.tipo === 'dibujar' && <DialogoDibujar flujo={flujo} alDibujar={alDibujar} cerrar={cerrar} />}
       {dialogo?.tipo === 'falta' && <DialogoFalta problemas={dialogo.problemas} ir={(id) => { cerrar(); enviar({ tipo: 'ir', id }) }} cerrar={cerrar} />}
-      {dialogo?.tipo === 'codigo' && <DialogoCodigo flujo={dialogo.flujo} cerrar={cerrar} />}
     </div>
   )
 }

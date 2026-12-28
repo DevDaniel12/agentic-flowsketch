@@ -1,14 +1,14 @@
 // Convierte un flujo revisado en los archivos de un proyecto LangGraph.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { analizarCaminos, Aviso, limitePasos, revisarFlujo, salidasDe, separarRutas, traducirReferencias, nombreArchivo, usaIA, type Flujo, type Nodo } from '../shared/flujo.ts'
+import { analizarCaminos, Aviso, limitePasos, revisarFlujo, salidasDe, separarRutas, traducirReferencias, nombreArchivo, REFERENCIA, usaIA, type Flujo, type Nodo } from '../shared/flujo.ts'
+import { PEDIDOS, type Formato } from '../shared/salida.ts'
 import { leerOrigen, MAX_ORIGENES, separarOrigenes, usaDrive } from '../shared/origenes.ts'
 
 export const RAIZ = path.resolve(import.meta.dirname, '..')
 const VERSIONES = JSON.parse(readFileSync(path.join(RAIZ, 'package.json'), 'utf8')).dependencies as Record<string, string>
-const PLAYWRIGHT_MCP = '0.0.88'
 
-const PROVEEDORES = {
+export const PROVEEDORES = {
   'claude-code': { clase: 'ChatClaudeCode', paquete: '', clave: '' },
   anthropic: { clase: 'ChatAnthropic', paquete: '@langchain/anthropic', clave: 'ANTHROPIC_API_KEY' },
   openai: { clase: 'ChatOpenAI', paquete: '@langchain/openai', clave: 'OPENAI_API_KEY' },
@@ -25,17 +25,33 @@ export const literal = (t: string) => `\`${t.replace(/[`\p{Cc}\p{Cf}\p{Zl}\p{Zp}
 
 function modelo(n: Nodo): string {
   const { clase, paquete } = PROVEEDORES[n.config.proveedor as Proveedor]
-  if (!paquete) return `new ${clase}()`
+  if (!paquete) return `new ${clase}(${n.config.modeloClaude === 'cuenta' ? '' : JSON.stringify(n.config.modeloClaude)})`
   return `new ${clase}({ model: ${JSON.stringify(n.config.modelo)}${n.config.proveedor === 'anthropic' ? ', maxTokens: 16000' : ''} })`
 }
 
 /** Los nodos a los que va una salida, siempre en el mismo orden. */
 const destinosDe = (f: Flujo, id: string, salida: string) => f.conexiones.filter((c) => c.desde === id && c.salida === salida).map((c) => c.hasta)
 
+/** Lo que se añade a un nodo con IA para que su respuesta tenga la forma que espera el Fin donde acaba. Si acaba en varios distintos, nada. */
+function pedidoDe(n: Nodo, f: Flujo): string {
+  const formatos = f.nodos.filter((x) => x.tipo === 'fin').flatMap((fin) => {
+    const usadas = [...String(fin.config.resultado).matchAll(REFERENCIA)].map(([, r]) => r!.trim().toLocaleLowerCase('es'))
+    const visto = new Set([fin.id])
+    // Las decisiones no cambian el texto: el que llega al Fin es el del nodo que hay antes de ellas.
+    if (usadas.includes('anterior')) for (const id of visto) {
+      if (id !== fin.id && !['condicion', 'rutas', 'aprobacion', 'evaluador'].includes(f.nodos.find((x) => x.id === id)!.tipo)) continue
+      for (const c of f.conexiones) if (c.hasta === id) visto.add(c.desde)
+    }
+    return visto.has(n.id) || usadas.includes(n.nombre.toLocaleLowerCase('es')) ? [fin.config.formato as Formato] : []
+  })
+  const [formato] = formatos
+  return !formato || formato === 'texto' || formatos.some((x) => x !== formato) ? '' : PEDIDOS[formato]
+}
+
 /** El código de un nodo. Cada nodo es una función que recibe el estado y devuelve lo que cambia. */
 export function funcionDe(n: Nodo, f: Flujo): string {
   const nodos = f.nodos.map((x) => ({ ...x, id: nombreFuncion(x.id) }))
-  const plantilla = (clave: string) => `rellenar(${JSON.stringify(traducirReferencias(String(n.config[clave]), nodos))}, estado)`
+  const plantilla = (clave: string, mas = '') => `rellenar(${JSON.stringify([traducirReferencias(String(n.config[clave]), nodos), mas].filter((t) => t.trim()).join('\n\n'))}, estado)`
   const id = JSON.stringify(nombreFuncion(n.id))
   const conConfig = n.tipo === 'herramienta'
   const cuerpo = ((): string => {
@@ -43,12 +59,12 @@ export function funcionDe(n: Nodo, f: Flujo): string {
       case 'inicio': return `return contenido(${id}, estado.entrada)`
       case 'prompt': return `return contenido(${id}, ${plantilla('texto')})`
       case 'fin': return `return contenido(${id}, ${plantilla('resultado')})`
-      case 'modelo': return `return contenido(${id}, await preguntar(${modelo(n)}, ${plantilla('sistema')}, ${plantilla('mensaje')}))`
+      case 'modelo': return `return contenido(${id}, await preguntar(${modelo(n)}, ${plantilla('sistema', pedidoDe(n, f))}, ${plantilla('mensaje')}))`
       case 'documentos': return `return contenido(${id}, await buscarDocumentos(${JSON.stringify(origenesDe(n))}, ${plantilla('consulta')}, ${n.config.maximo}${usaDrive(origenesDe(n)) ? ', leerDrive' : ''}))`
       case 'aprobacion': return `return decision(${id}, pedirAprobacion(${JSON.stringify(n.nombre)}, ${plantilla('mensaje')}))`
       case 'herramienta': {
         const herramientas = n.config.servicio === 'web' ? `await navegador(${JSON.stringify(n.config.permisoWeb)})` : `${n.config.servicio}(${JSON.stringify(n.config.permiso)})`
-        return `const herramientas = ${herramientas}\n  return contenido(${id}, await usarHerramientas(${modelo(n)}, herramientas, ${plantilla('instruccion')}, config))`
+        return `const herramientas = ${herramientas}\n  return contenido(${id}, await usarHerramientas(${modelo(n)}, herramientas, ${plantilla('instruccion', pedidoDe(n, f))}, config))`
       }
       case 'unir': return `return contenido(${id}, ${plantilla('texto')})`
       case 'rutas': return `const rutas = ${JSON.stringify(separarRutas(String(n.config.rutas)))}\n  return eleccion(${id}, rutas, await elegir(${modelo(n)}, rutas, ${JSON.stringify(n.config.criterio)}, ${plantilla('texto')}))`
@@ -103,6 +119,7 @@ export function crearGrafo(f: Flujo, propias: Record<string, string> = {}): stri
     ...(servicios.size ? [`import { usarHerramientas } from './lib/herramienta.ts'`] : []),
     ...(deModelo.length ? [`import { ${deModelo.join(', ')} } from './lib/modelo.ts'`] : []),
     ...(servicios.has('web') ? [`import { cerrarNavegador, navegador } from './lib/navegador.ts'`] : []),
+    `import type { Formato } from './lib/formatos.ts'`,
   ]
   const lista = (ids: Iterable<string>) => `[${[...new Set(ids)].map(paso).join(', ')}]`
   const { esperas } = analizarCaminos(f)
@@ -118,6 +135,8 @@ export function crearGrafo(f: Flujo, propias: Record<string, string> = {}): stri
 ${importa.join('\n')}
 
 export const PREGUNTA = ${s(inicio.config.pregunta)}
+/** Qué tipo de resultado entrega cada nodo Fin. */
+export const FORMATOS: Record<string, Formato> = {${f.nodos.filter((n) => n.tipo === 'fin').map((n) => ` ${nombreFuncion(n.id)}: ${s(n.config.formato)}`).join(',')} }
 // Si da más pasos, se supone que da vueltas sin fin.
 export const MAX_PASOS = ${limitePasos(f)}
 
@@ -153,7 +172,7 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   const usaGoogle = servicios.has('gmail') || servicios.has('drive') || documentosDrive
   const proveedores = new Set(f.nodos.filter(usaIA).map((n) => n.config.proveedor as Proveedor))
 
-  const libs = ['aprobacion', 'estado', ...(proveedores.size ? ['modelo'] : []), ...(proveedores.has('claude-code') ? ['claude'] : []), ...(documentos.length ? ['documentos'] : []), ...(documentosDrive ? ['documentos-drive'] : []), ...(documentos.length || servicios.has('web') ? ['direcciones'] : []),
+  const libs = ['aprobacion', 'estado', 'salida', ...(proveedores.size ? ['modelo'] : []), ...(proveedores.has('claude-code') ? ['claude'] : []), ...(documentos.length ? ['documentos'] : []), ...(documentosDrive ? ['documentos-drive'] : []), ...(documentos.length || servicios.has('web') ? ['direcciones'] : []),
     ...(documentos.length || servicios.has('drive') ? ['pdf'] : []), ...(documentos.length ? ['office'] : []), ...(documentos.length || servicios.has('gmail') ? ['html'] : []), ...(servicios.size ? ['herramienta'] : []),
     ...(usaGoogle ? ['google'] : []), ...(servicios.has('gmail') ? ['gmail'] : []), ...(servicios.has('drive') ? ['drive'] : []), ...(servicios.has('web') ? ['navegador'] : [])]
   const base = (r: string) => readFileSync(path.join(RAIZ, 'template', r), 'utf8').replaceAll('\r\n', '\n')
@@ -168,7 +187,7 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
       ...(usaGoogle ? { google: 'node --env-file-if-exists=.env src/google-login.ts' } : {}),
       typecheck: 'tsc -p tsconfig.json',
     },
-    dependencies: { ...Object.fromEntries(deps.sort().map((d) => [d, VERSIONES[d]])), ...(servicios.has('web') ? { '@playwright/mcp': PLAYWRIGHT_MCP } : {}) },
+    dependencies: { ...Object.fromEntries(deps.sort().map((d) => [d, VERSIONES[d]])), ...(servicios.has('web') ? { '@playwright/mcp': VERSIONES['@playwright/mcp'] } : {}) },
     devDependencies: { '@types/node': VERSIONES['@types/node'], typescript: VERSIONES.typescript },
   }
   const claves = [...proveedores].map((p) => PROVEEDORES[p].clave).filter(Boolean)
@@ -196,12 +215,14 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   return {
     'package.json': `${JSON.stringify(paquete, null, 2)}\n`,
     'tsconfig.json': base('tsconfig.json'),
-    '.gitignore': 'node_modules/\n.env\n.env.*\n!.env.example\n.credenciales/\n.indice/\n.respaldo/\n',
+    '.gitignore': 'node_modules/\n.env\n.env.*\n!.env.example\n.credenciales/\n.indice/\n.respaldo/\nresultados/\n',
     '.env.example': `${env}\n`,
     'README.md': `# ${comentario(f.nombre)}\n\nProyecto LangGraph creado con FlowSketch. Necesita Node.js 22.18 o posterior.\n\n${pasos.map((p, i) => `${i + 1}. ${p}`).join('\n')}\n\nEl flujo está en \`src/grafo.ts\`.${servicios.size ? ' Enviar, modificar, borrar, pulsar y escribir siempre te piden aprobación.' : ''}\n`,
     'src/index.ts': base('src/index.ts'),
+    'src/editor.ts': base('src/editor.ts'),
+    'src/lib/formatos.ts': base('../shared/salida.ts'),
     'src/grafo.ts': crearGrafo(f, propias),
-    ...Object.fromEntries(libs.map((l) => [`src/lib/${l}.ts`, base(`src/lib/${l}.ts`).replace("'../../../shared/", "'./")])),
+    ...Object.fromEntries(libs.map((l) => [`src/lib/${l}.ts`, base(`src/lib/${l}.ts`).replace("'../../../shared/salida.ts'", "'./formatos.ts'").replace("'../../../shared/", "'./")])),
     ...(proveedores.has('claude-code') ? { 'src/lib/claude-code.ts': base('../shared/claude-code.ts') } : {}),
     ...(documentos.length ? { 'src/lib/origenes.ts': base('../shared/origenes.ts') } : {}),
     ...(usaGoogle ? {

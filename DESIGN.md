@@ -94,7 +94,9 @@ Controles de 8 px, nodos de 12 px y diálogos de 14 px. Los iconos usan 7 u 8 px
 - **Nodo incompleto:** una «!» en su esquina. Al elegirlo, el panel dice qué falta. Sin nada elegido, el panel lo lista todo y cada punto lleva a su nodo.
 - **Miniatura:** dibuja la forma de un flujo con los mismos iconos, colores y líneas que el lienzo.
 - **Insertar dato:** un botón junto al título del campo abre la lista de datos y se cierra al elegir uno.
-- **Código creado:** primero los pasos, cada orden con su botón de copiar. La ruta y el código van plegados.
+- **Ejecución:** una franja bajo el lienzo, que sigue a la vista. Pregunta, pide decisiones y entrega el resultado. La ruta y el código van plegados.
+- **Por dónde va:** el nodo que trabaja late y gira; el que espera a la persona lleva «?», el terminado «✓» y el que falla «×». La línea en uso se mueve, con un punto que la recorre. Sin movimiento si el sistema lo pide.
+- **Puntos de conexión:** ocultos salvo donde hay una línea o bajo el ratón.
 
 ## Do's and Don'ts
 

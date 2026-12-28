@@ -47,6 +47,7 @@ export const CORTADA = 'La respuesta de la IA se cortó porque era demasiado lar
 function errorDeClaude(texto: string, estado?: number | null): FalloClaude {
   const casos: [boolean, string][] = [
     [/unknown option/i.test(texto), 'Tu versión de Claude Code es antigua. Actualízala con «claude update».'],
+    [/requires usage credits|issue with the selected model/i.test(texto), 'Tu cuenta de Claude no puede usar el modelo elegido, o pide créditos aparte. Elige otro modelo.'],
     [/output token maximum|max_tokens/i.test(texto), CORTADA],
     [/usage policy/i.test(texto), RECHAZADA],
     [estado === 402 || /credit/i.test(texto), 'Tu cuenta de Claude Code no tiene saldo.'],
@@ -61,7 +62,7 @@ function errorDeClaude(texto: string, estado?: number | null): FalloClaude {
 }
 
 /** Detiene el programa y los que haya abierto. */
-async function detener(p: ChildProcess): Promise<void> {
+export async function detener(p: ChildProcess): Promise<void> {
   if (p.exitCode !== null || p.signalCode !== null || !p.pid) return
   const salio = new Promise((listo) => p.once('exit', listo))
   if (WINDOWS) {
@@ -118,14 +119,14 @@ function ejecutar(ruta: string, args: string[], entrada: string, cwd: string, se
 export type RespuestaClaude = { is_error?: boolean; subtype?: string; stop_reason?: string | null; api_error_status?: number | null; structured_output?: unknown; result?: string; errors?: string[] }
 
 /** Hace una sola petición. Con `esquema`, la respuesta llega en `structured_output`; si falta, la IA no cumplió la forma. */
-export async function llamarClaude(ruta: string, { sistema, mensaje, esquema }: { sistema: string; mensaje: string; esquema?: Record<string, unknown> }, senal?: AbortSignal): Promise<RespuestaClaude> {
+export async function llamarClaude(ruta: string, { sistema, mensaje, esquema, modelo }: { sistema: string; mensaje: string; esquema?: Record<string, unknown>; modelo?: string }, senal?: AbortSignal): Promise<RespuestaClaude> {
   // Sin herramientas, sin MCP y en una carpeta propia: el texto de un flujo o de un documento ajeno no puede tocar el equipo.
   const cwd = await mkdtemp(path.join(tmpdir(), 'flowsketch-'))
   try {
     // Windows limita el largo de una orden: un texto largo va en un archivo.
     const largo = sistema.length > 8000
     if (largo) await writeFile(path.join(cwd, 'sistema.txt'), sistema)
-    const { codigo, datos, errores } = await ejecutar(ruta, ['-p', '--output-format', 'json', ...(esquema ? ['--json-schema', JSON.stringify(esquema)] : []), '--tools', '', '--strict-mcp-config', '--setting-sources', '',
+    const { codigo, datos, errores } = await ejecutar(ruta, ['-p', '--output-format', 'json', ...(modelo ? ['--model', modelo] : []), ...(esquema ? ['--json-schema', JSON.stringify(esquema)] : []), '--tools', '', '--strict-mcp-config', '--setting-sources', '',
       '--no-session-persistence', '--disable-slash-commands', ...(largo ? ['--system-prompt-file', path.join(cwd, 'sistema.txt')] : ['--system-prompt', sistema])], mensaje, cwd, senal)
     let r: RespuestaClaude | null = null
     try { r = JSON.parse(datos) as RespuestaClaude | null } catch { /* un fallo al arrancar solo escribe texto */ }

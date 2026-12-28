@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import http from 'node:http'
 import net, { type AddressInfo } from 'node:net'
@@ -16,6 +16,15 @@ const NO_PERMITIDA = 'Solo se pueden abrir páginas públicas con http o https. 
 const FUERA = 'La página no se pudo abrir o llevó a una dirección que no es pública. Se salió de ella y su contenido no se entrega.'
 const HECHA = 'La acción se envió y pudo hacerse, pero no se ve el resultado. No la repitas: pide a la persona que lo compruebe.\n'
 const COLGADA = 'La página dejó el navegador sin responder o es demasiado grande, así que se cerró. No abras esa página otra vez. Para seguir, abre otra dirección.'
+
+/** Está en el proyecto o, si se ejecuta desde FlowSketch sin instalarlo, en una carpeta de más arriba. */
+function programaNavegador(): string {
+  for (let d = path.resolve(import.meta.dirname, '../..'); ; d = path.dirname(d)) {
+    const programa = path.join(d, 'node_modules/@playwright/mcp/cli.js')
+    if (existsSync(programa)) return programa
+    if (d === path.dirname(d)) throw new Error('Falta instalar el navegador del flujo. Ejecuta: npm install')
+  }
+}
 
 // ── Red ──
 
@@ -102,7 +111,7 @@ async function abrirNavegador(): Promise<StructuredToolInterface[]> {
     servers: {
       web: {
         command: process.execPath,
-        args: [path.resolve(import.meta.dirname, '../../node_modules/@playwright/mcp/cli.js'), '--browser', 'chrome', '--isolated', '--proxy-server', `http://127.0.0.1:${filtro.puerto}`,
+        args: [programaNavegador(), '--browser', 'chrome', '--isolated', '--proxy-server', `http://127.0.0.1:${filtro.puerto}`,
           '--no-webmcp', '--snapshot-mode', 'none', '--codegen', 'none', '--output-dir', carpeta, '--timeout-navigation', '20000'],
       },
     },
