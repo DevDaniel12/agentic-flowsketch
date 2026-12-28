@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { EJEMPLOS, vacio } from '../shared/ejemplos.ts'
-import type { Flujo } from '../shared/flujo.ts'
+import type { Flujo, Problema } from '../shared/flujo.ts'
 import { leerOrigen, separarOrigenes, usaDrive } from '../shared/origenes.ts'
 import { abrirFlujo, crearCodigo, dibujarFlujo, listarFlujos, mensajeDe, type Codigo, type Guardado } from './api.ts'
 import { Icono } from './iconos.tsx'
 import { Miniatura } from './Miniatura.tsx'
+import { ListaProblemas } from './Panel.tsx'
 
 /** Si se cierra un diálogo mientras espera, lo que llegue después ya no debe cambiar el editor. */
 function useAbierto() {
@@ -182,6 +183,16 @@ export function DialogoDibujar({ flujo, alDibujar, cerrar }: { flujo: Flujo; alD
   )
 }
 
+export function DialogoFalta({ problemas, ir, cerrar }: { problemas: Problema[]; ir: (id: string) => void; cerrar: () => void }) {
+  return (
+    <Dialogo titulo="Todavía falta algo" cerrar={cerrar}>
+      <p>El código se crea cuando el flujo está completo. Pulsa un punto para ir a su nodo.</p>
+      <ListaProblemas problemas={problemas} ir={ir} />
+      <div className="acciones"><button type="button" className="principal" onClick={cerrar}>Volver al flujo</button></div>
+    </Dialogo>
+  )
+}
+
 export function DialogoCodigo({ flujo, cerrar }: { flujo: Flujo; cerrar: () => void }) {
   const [resultado, setResultado] = useState<Codigo | { error: string }>()
   const [segundos, setSegundos] = useState(0)
@@ -201,7 +212,7 @@ export function DialogoCodigo({ flujo, cerrar }: { flujo: Flujo; cerrar: () => v
 
   if (!resultado) return (
     <Dialogo titulo="Creando el código" cerrar={cerrar}>
-      <p role="status">{flujo.nodos.some((n) => n.notas.trim()) ? 'La IA adapta los nodos con instrucciones y después se comprueba el resultado. Puede tardar unos minutos.' : 'Se convierte el dibujo en código y se comprueba que no tenga errores.'}</p>
+      <p role="status">Se convierte el dibujo en código y se comprueba que no tenga errores.</p>
       <progress aria-label="Creando el código" />
       <p className="tenue">{segundos} s</p>
       <div className="acciones"><button type="button" onClick={cerrar}>Cancelar</button></div>
@@ -224,6 +235,7 @@ export function DialogoCodigo({ flujo, cerrar }: { flujo: Flujo; cerrar: () => v
   return (
     <Dialogo titulo="Código creado" cerrar={cerrar}>
       {resultado.resumen && <p>{resultado.resumen}</p>}
+      {resultado.respaldo && <><p>Lo que habías editado a mano está guardado en esta carpeta:</p><div className="ruta"><code>{resultado.respaldo}</code><Copiar texto={resultado.respaldo} que="carpeta de la copia" /></div></>}
       <h3>Qué hacer ahora</h3>
       <ol className="pasos">{pasos(flujo, resultado.carpeta).map(({ texto, orden, que = orden }, i) => <li key={i}><div><span>{texto}</span>{orden && <Copiar texto={orden} que={que!} />}</div></li>)}</ol>
       <details>

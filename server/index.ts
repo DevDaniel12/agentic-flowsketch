@@ -7,7 +7,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { Aviso, leerFlujo, nombreArchivo, renovarNombres, revisarFlujo, type Flujo } from '../shared/flujo.ts'
 import { crearProyecto, RAIZ } from './codigo.ts'
 import { dibujar, elegirIA, programar, type IA } from './ia.ts'
-import { comprobar, escribirEntero, guardarProyecto } from './proyecto.ts'
+import { buscarCambios, comprobar, escribirEntero, guardarProyecto } from './proyecto.ts'
 
 /** `instrucciones` permite que la IA adapte el código de un nodo. Apagado: la revisión de ese código todavía deja pasar órdenes ajenas. */
 type Opciones = { ia?: IA; datos?: string; dist?: string; instrucciones?: boolean; estaticos?: (p: IncomingMessage, r: ServerResponse) => void }
@@ -121,6 +121,11 @@ export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist')
       if (conNotas && !instrucciones) throw new Aviso(`«${conNotas.nombre}» tiene «Instrucciones para la IA», que todavía no están disponibles. Bórralas para crear el código.`)
       let resumen = ''
       let archivos = crearProyecto(flujo)
+      // Antes de comprobar y de llamar a la IA: ese trabajo se perdería si la persona prefiere dejar su código como está.
+      if (cuerpo.confirmar !== true) {
+        const { cambiados } = await buscarCambios(flujo, archivos, proyectos)
+        if (cambiados.length) return { cambiados }
+      }
       if (conNotas) {
         const r = await programar(conIA(), flujo, (propias) => comprobar(crearProyecto(flujo, propias)), senal)
         archivos = crearProyecto(flujo, r.propias)

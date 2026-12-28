@@ -1,35 +1,46 @@
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type Dispatch } from 'react'
-import { camposVisibles, LADOS, MAX_RUTAS, salidasDe, TIPOS, type Campo, type Conexion, type Flujo, type Lado, type Nodo, type Salida, type Valor } from '../shared/flujo.ts'
+import { camposVisibles, LADOS, MAX_RUTAS, salidasDe, TIPOS, type Campo, type Conexion, type Flujo, type Lado, type Nodo, type Problema, type Salida, type Valor } from '../shared/flujo.ts'
 import { borrar, cambiarSalida, configurar, idConexion, nombreMalo, ponerCampo, ponerLista, salidasLibres, unir, type Accion, type Editor, type Elemento } from './estado.ts'
 import { Icono } from './iconos.tsx'
 
-type Props = { editor: Editor; enviar: Dispatch<Accion>; ia: string | null | undefined | false }
+type Props = { editor: Editor; enviar: Dispatch<Accion>; ia: string | null | undefined | false; problemas: Problema[] }
 
-export function Panel({ editor: { flujo, seleccion }, enviar, ia }: Props) {
+/** Cada problema lleva a su nodo, si lo tiene. */
+export function ListaProblemas({ problemas, ir }: { problemas: Problema[]; ir: (id: string) => void }) {
+  return (
+    <ul className="problemas">
+      {problemas.map(({ nodo, mensaje }, i) => <li key={i}>{nodo ? <button type="button" onClick={() => ir(nodo)}>{mensaje}</button> : mensaje}</li>)}
+    </ul>
+  )
+}
+
+export function Panel({ editor: { flujo, seleccion }, enviar, ia, problemas }: Props) {
   const nodo = seleccion.length === 1 ? flujo.nodos.find((n) => n.id === seleccion[0]) : undefined
   const conexion = seleccion.length === 1 ? flujo.conexiones.find((c) => c.id === seleccion[0]) : undefined
   const eliminar = (texto: string) => <button type="button" className="peligro" onClick={() => enviar({ tipo: 'cambiar', cambio: (f) => borrar(f, seleccion) })}>{texto}</button>
 
-  if (nodo) return <aside className="panel nokey" aria-label="Configurar el nodo"><FormularioNodo key={nodo.id} nodo={nodo} flujo={flujo} enviar={enviar} ia={ia} />{eliminar('Borrar nodo')}</aside>
+  if (nodo) return <aside className="panel nokey" aria-label="Configurar el nodo"><FormularioNodo key={nodo.id} nodo={nodo} flujo={flujo} enviar={enviar} problemas={problemas.filter((p) => p.nodo === nodo.id)} />{eliminar('Borrar nodo')}</aside>
   if (conexion) return <aside className="panel nokey" aria-label="Conexión"><FormularioConexion conexion={conexion} flujo={flujo} enviar={enviar} />{eliminar('Borrar conexión')}</aside>
   if (seleccion.length) return <aside className="panel nokey" aria-label="Selección"><h2>{seleccion.length} elementos elegidos</h2>{eliminar('Borrar los elegidos')}</aside>
   return (
     <aside className="panel nokey" aria-label="Ajustes del flujo">
       <h2>Ajustes del flujo</h2>
+      <h3>{problemas.length ? 'Qué falta' : 'El flujo está completo'}</h3>
+      {problemas.length ? <ListaProblemas problemas={problemas} ir={(id) => enviar({ tipo: 'ir', id })} /> : <p>Ya puedes crear su código.</p>}
       <label className="casilla">
         <input type="checkbox" checked={flujo.langsmith} onChange={(ev) => { const langsmith = ev.target.checked; enviar({ tipo: 'cambiar', cambio: (f) => ({ ...f, langsmith }) }) }} />
         <span><strong>Registrar ejecuciones en LangSmith</strong><small>Envía los textos de cada ejecución a un servicio externo. Es opcional.</small></span>
       </label>
       <h3>Inteligencia artificial</h3>
       {ia ? <p>Conectada: <strong>{ia}</strong>.</p> : ia === null
-        ? <p>No hay ninguna conectada. Puedes dibujar, guardar y crear el código igual. Solo hace falta para «Dibujar con IA» y para las «Instrucciones para la IA» de un nodo.</p>
+        ? <p>No hay ninguna conectada. Puedes dibujar, guardar y crear el código igual. Solo hace falta para «Dibujar con IA».</p>
         : <p>{ia === false ? 'No se pudo comprobar si hay una conectada. Guarda el flujo y recarga la página para intentarlo otra vez.' : 'Comprobando…'}</p>}
       <h3>Cómo se usa</h3>
       <ul>
         <li>Pulsa un nodo para configurarlo.</li>
         <li>Une dos nodos arrastrando desde un punto de cualquiera de sus lados hasta un punto del otro.</li>
         <li>Pulsa una línea para ver sus opciones. Arrastra un extremo para llevarla a otro lado o nodo.</li>
-        <li>Borra lo elegido con la tecla Suprimir.</li>
+        <li>Borra lo elegido con la tecla Suprimir. Con Ctrl+Z se deshace cualquier cambio.</li>
       </ul>
     </aside>
   )
@@ -100,8 +111,25 @@ function Conectar({ nodo, flujo, enviar }: { nodo: Nodo; flujo: Flujo; enviar: D
   )
 }
 
-function FormularioNodo({ nodo, flujo, enviar, ia }: { nodo: Nodo; flujo: Flujo; enviar: Dispatch<Accion>; ia: Props['ia'] }) {
+const enfocar = (e: HTMLElement | null) => e?.focus()
+
+/** Las instrucciones todavía no se pueden usar. Solo aparecen si el flujo ya las traía, para poder leerlas y borrarlas. */
+function Instrucciones({ nodo, enviar }: { nodo: Nodo; enviar: Dispatch<Accion> }) {
   const id = useId()
+  const [habia] = useState(!!nodo.notas.trim())
+  if (!habia) return null
+  if (!nodo.notas.trim()) return <p className="aparte" role="status" tabIndex={-1} ref={enfocar}>Instrucciones borradas.</p>
+  return (
+    <div className="campo aparte">
+      <label htmlFor={`${id}-notas`}>Instrucciones para la IA</label>
+      <textarea id={`${id}-notas`} rows={3} readOnly value={nodo.notas} aria-describedby={`${id}-ayuda`} />
+      <small id={`${id}-ayuda`}>Todavía no funcionan. Bórralas para poder crear el código.</small>
+      <button type="button" onClick={() => enviar({ tipo: 'cambiar', cambio: (f) => configurar(f, nodo.id, () => ({ notas: '' })) })}>Borrar instrucciones</button>
+    </div>
+  )
+}
+
+function FormularioNodo({ nodo, flujo, enviar, problemas }: { nodo: Nodo; flujo: Flujo; enviar: Dispatch<Accion>; problemas: Problema[] }) {
   const def = TIPOS[nodo.tipo]
   const deOrquestador = flujo.conexiones.some((c) => c.hasta === nodo.id && flujo.nodos.some((n) => n.id === c.desde && n.tipo === 'orquestador'))
   const datos: [string, string][] = [...(deOrquestador ? [['tarea', 'Tarea que le toca'] as [string, string]] : []), ['entrada', 'Lo que escribió la persona'], ['anterior', 'Resultado del paso anterior'],
@@ -109,19 +137,13 @@ function FormularioNodo({ nodo, flujo, enviar, ia }: { nodo: Nodo; flujo: Flujo;
   return (
     <>
       <header><Icono tipo={nodo.tipo} /><div><h2>{def.etiqueta}</h2><p>{def.resumen}</p></div></header>
+      {problemas.length > 0 && <div className="pendiente-nodo"><strong>Qué falta aquí</strong><ul>{problemas.map((p, i) => <li key={i}>{p.mensaje}</li>)}</ul></div>}
       <CampoNombre nodo={nodo} nodos={flujo.nodos} enviar={enviar} />
       {camposVisibles(nodo).map((c) => c.tipo === 'lista'
-        ? <CampoLista key={c.clave} campo={c} rutas={nodo.tipo === 'rutas'} valor={String(nodo.config[c.clave])} poner={(elementos) => enviar({ tipo: 'cambiar', cambio: (f) => ponerLista(f, nodo.id, c.clave, elementos) })} />
-        : <CampoNodo key={c.clave} campo={c} valor={nodo.config[c.clave] ?? c.defecto} poner={(v) => enviar({ tipo: 'cambiar', cambio: (f) => ponerCampo(f, nodo.id, c.clave, v) })} datos={datos} />)}
+        ? <CampoLista key={c.clave} campo={c} rutas={nodo.tipo === 'rutas'} valor={String(nodo.config[c.clave])} poner={(elementos, escribiendo) => enviar({ tipo: 'cambiar', cambio: (f) => ponerLista(f, nodo.id, c.clave, elementos), grupo: escribiendo ? `${nodo.id} ${c.clave}` : undefined })} />
+        : <CampoNodo key={c.clave} campo={c} valor={nodo.config[c.clave] ?? c.defecto} poner={(v, escribiendo) => enviar({ tipo: 'cambiar', cambio: (f) => ponerCampo(f, nodo.id, c.clave, v), grupo: escribiendo ? `${nodo.id} ${c.clave}` : undefined })} datos={datos} />)}
       {nodo.tipo !== 'fin' && <Conectar nodo={nodo} flujo={flujo} enviar={enviar} />}
-      {def.admiteNotas && (
-        <div className="campo aparte">
-          <label htmlFor={`${id}-notas`}>Instrucciones para la IA <em>opcional</em></label>
-          <textarea id={`${id}-notas`} rows={3} maxLength={4000} value={nodo.notas} aria-describedby={`${id}-ayuda`}
-            onChange={(ev) => { const notas = ev.target.value; enviar({ tipo: 'cambiar', cambio: (f) => configurar(f, nodo.id, () => ({ notas })) }) }} />
-          <small id={`${id}-ayuda`}>Un cambio que quieras en el código de este nodo.{ia ? '' : ' Necesita una IA conectada al crear el código.'}</small>
-        </div>
-      )}
+      <Instrucciones nodo={nodo} enviar={enviar} />
     </>
   )
 }
@@ -146,7 +168,7 @@ function CampoNombre({ nodo, nodos, enviar }: { nodo: Nodo; nodos: Nodo[]; envia
   )
 }
 
-function CampoNodo({ campo: c, valor, poner, datos }: { campo: Campo; valor: Valor; poner: (v: Valor) => void; datos: [string, string][] }) {
+function CampoNodo({ campo: c, valor, poner, datos }: { campo: Campo; valor: Valor; poner: (v: Valor, escribiendo?: boolean) => void; datos: [string, string][] }) {
   const id = useId()
   const area = useRef<HTMLTextAreaElement>(null)
   const [insertando, setInsertando] = useState(false)
@@ -175,10 +197,10 @@ function CampoNodo({ campo: c, valor, poner, datos }: { campo: Campo; valor: Val
         </div>
       )}
       {c.tipo === 'opcion' && <select {...comun} value={valor} onChange={(ev) => poner(ev.target.value)}>{c.opciones?.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>}
-      {c.tipo === 'texto' && <input {...comun} value={valor} placeholder={c.clave === 'modelo' ? 'Escribe el identificador' : undefined} maxLength={20_000} autoComplete="off" onChange={(ev) => poner(ev.target.value)} />}
-      {c.tipo === 'parrafo' && <textarea {...comun} ref={area} rows={4} value={valor} maxLength={20_000} onChange={(ev) => poner(ev.target.value)} />}
+      {c.tipo === 'texto' && <input {...comun} value={valor} placeholder={c.clave === 'modelo' ? 'Escribe el identificador' : undefined} maxLength={20_000} autoComplete="off" onChange={(ev) => poner(ev.target.value, true)} />}
+      {c.tipo === 'parrafo' && <textarea {...comun} ref={area} rows={4} value={valor} maxLength={20_000} onChange={(ev) => poner(ev.target.value, true)} />}
       {c.tipo === 'numero' && <input {...comun} type="number" min={c.min} max={c.max} value={borrador ?? valor} aria-invalid={malo}
-        onChange={(ev) => { setBorrador(ev.target.value); if (valido(ev.target.value)) poner(Number(ev.target.value)) }} onBlur={() => setBorrador(undefined)} />}
+        onChange={(ev) => { setBorrador(ev.target.value); if (valido(ev.target.value)) poner(Number(ev.target.value), true) }} onBlur={() => setBorrador(undefined)} />}
       {malo && <small className="error" role="alert">Escribe un número entero entre {c.min} y {c.max}. Se conserva {valor}.</small>}
       {c.ayuda && <small id={`${id}-ayuda`}>{c.ayuda}</small>}
     </div>
@@ -188,7 +210,7 @@ function CampoNodo({ campo: c, valor, poner, datos }: { campo: Campo; valor: Val
 /** Al copiar una ruta, Windows la pone entre comillas. */
 const sinComillas = (t: string) => t.replace(/^\s*"([^"]*)"\s*$/, '$1')
 
-function CampoLista({ campo: c, rutas, valor, poner }: { campo: Campo; rutas: boolean; valor: string; poner: (e: Elemento[]) => void }) {
+function CampoLista({ campo: c, rutas, valor, poner }: { campo: Campo; rutas: boolean; valor: string; poner: (e: Elemento[], escribiendo?: boolean) => void }) {
   const id = useId()
   const grupo = useRef<HTMLDivElement>(null)
   // Una fila en blanco no entra en el flujo. `antes` es el camino que se está volviendo a escribir: conserva su nombre y su conexión.
@@ -198,16 +220,16 @@ function CampoLista({ campo: c, rutas, valor, poner }: { campo: Campo; rutas: bo
   const filas: Elemento[] = guardados.map((texto, antes) => ({ texto, antes }))
   if (blanco) filas.splice(blanco.fila, blanco.antes === undefined ? 0 : 1, { texto: '', antes: blanco.antes })
   if (!filas.length) filas.push({ texto: '' })
-  const guardar = (nuevas: Elemento[]) => poner(nuevas.map((f) => (f.texto.trim() || f.antes === undefined ? f : { ...f, texto: guardados[f.antes]! })).filter((f) => f.texto.trim()))
+  const guardar = (nuevas: Elemento[], escribiendo?: boolean) => poner(nuevas.map((f) => (f.texto.trim() || f.antes === undefined ? f : { ...f, texto: guardados[f.antes]! })).filter((f) => f.texto.trim()), escribiendo)
   const limpiar = (t: string) => (rutas ? t : sinComillas(t))
 
   const escribir = (i: number, texto: string) => {
     const { antes } = filas[i]!
     if (texto.trim()) {
       if (blanco?.fila === i) setBlanco(undefined)
-      guardar(filas.map((f, j) => (j === i ? { antes, texto: limpiar(texto) } : f)))
+      guardar(filas.map((f, j) => (j === i ? { antes, texto: limpiar(texto) } : f)), true)
     } else if (rutas && antes !== undefined) setBlanco({ fila: i, antes })
-    else { setBlanco({ fila: i }); guardar(filas.filter((_, j) => j !== i)) }
+    else { setBlanco({ fila: i }); guardar(filas.filter((_, j) => j !== i), true) }
   }
   const pegar = (i: number, ev: ClipboardEvent) => {
     const textos = ev.clipboardData.getData('text').split(/\r?\n/).map((t) => limpiar(t).trim()).filter(Boolean)

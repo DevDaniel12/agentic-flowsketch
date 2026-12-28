@@ -1,6 +1,6 @@
 // El estado del editor, en un solo sitio. Todo cambio del flujo pasa por `conFlujo`.
 import type { Connection, Edge, EdgeChangeset, Node, NodeChangeset } from '@xyflow/react'
-import { admiteVarias, configInicial, MAX_RUTAS, REFERENCIA, salidasDe, TIPOS, type Conexion, type Flujo, type Lado, type Nodo, type Salida, type Tipo, type Valor } from '../shared/flujo.ts'
+import { admiteVarias, configInicial, MAX_RUTAS, REFERENCIA, revisarFlujo, salidasDe, TIPOS, type Conexion, type Flujo, type Lado, type Nodo, type Problema, type Salida, type Tipo, type Valor } from '../shared/flujo.ts'
 
 export type NodoVista = Node<Nodo, 'nodo'>
 type Punto = { x: number; y: number }
@@ -20,6 +20,13 @@ export type Editor = {
   renombre?: { id: string; nodos: Nodo[] }
   /** Por qué no se pudo hacer la última conexión. */
   aviso?: string
+  /** Lo que había antes de cada cambio, y lo que se deshizo. El último cambio está al final. */
+  pasado: Flujo[]
+  futuro: Flujo[]
+  /** De qué va el último cambio. El siguiente del mismo grupo se deshace junto con él: así un texto no se deshace letra a letra. */
+  grupo?: string
+  /** El nodo al que hay que llevar la vista. Es un objeto nuevo cada vez que se pide. */
+  mirar?: { id: string }
 }
 
 export type Accion =
@@ -27,7 +34,11 @@ export type Accion =
   | { tipo: 'guardado'; flujo: Flujo }
   /** Cambia el dibujo entero, por la IA o al deshacer lo que hizo. Sigue siendo el mismo flujo. */
   | { tipo: 'redibujar'; flujo: Flujo }
-  | { tipo: 'cambiar'; cambio: (f: Flujo) => Flujo; seleccion?: string[] }
+  | { tipo: 'cambiar'; cambio: (f: Flujo) => Flujo; seleccion?: string[]; grupo?: string }
+  | { tipo: 'deshacer' }
+  | { tipo: 'rehacer' }
+  /** Elige un nodo y lo pone a la vista. */
+  | { tipo: 'ir'; id: string }
   | { tipo: 'renombrar'; id: string; nombre: string }
   /** Con `id`, mueve un extremo de esa conexión. Sin él, crea una. */
   | { tipo: 'conectar'; conexion: Connection; id?: string }
@@ -38,13 +49,21 @@ export type Accion =
 /** Un nodo puede tener el id «constructor»: estos objetos no heredan nada. */
 const sinPrototipo = <T,>(r?: Record<string, T>): Record<string, T> => Object.assign(Object.create(null), r)
 
-export const abrir = (flujo: Flujo, enDisco: boolean, apertura = 0): Editor => ({ flujo, guardado: flujo, enDisco, apertura, seleccion: [], medidas: sinPrototipo(), arrastre: sinPrototipo() })
+export const abrir = (flujo: Flujo, enDisco: boolean, apertura = 0): Editor => ({ flujo, guardado: flujo, enDisco, apertura, seleccion: [], medidas: sinPrototipo(), arrastre: sinPrototipo(), pasado: [], futuro: [] })
 export const hayCambios = (e: Editor) => e.flujo !== e.guardado
 
-function conFlujo(e: Editor, flujo: Flujo): Editor {
+const MAX_PASADO = 100
+const recordar = (e: Editor) => [...e.pasado, e.flujo].slice(-MAX_PASADO)
+
+function conFlujo(e: Editor, flujo: Flujo, grupo?: string): Editor {
   if (flujo === e.flujo) return e
+  const junto = grupo !== undefined && grupo === e.grupo
+  return { ...poner(e, flujo), pasado: junto ? e.pasado : recordar(e), futuro: [], grupo }
+}
+
+function poner(e: Editor, flujo: Flujo): Editor {
   const ids = new Set([...flujo.nodos, ...flujo.conexiones].map((x) => x.id))
-  return { ...e, flujo, seleccion: e.seleccion.filter((id) => ids.has(id)), renombre: undefined, aviso: undefined }
+  return { ...e, flujo, seleccion: e.seleccion.filter((id) => ids.has(id)), renombre: undefined, aviso: undefined, grupo: undefined }
 }
 
 const seleccionar = (seleccion: string[], cambios: { id: string; selected: boolean }[]) => {
@@ -56,15 +75,25 @@ const seleccionar = (seleccion: string[], cambios: { id: string; selected: boole
 export function reducir(e: Editor, a: Accion): Editor {
   switch (a.tipo) {
     case 'abrir': return abrir(a.flujo, a.enDisco, e.apertura + 1)
-    case 'guardado': return e.flujo.id === a.flujo.id ? { ...e, guardado: a.flujo, enDisco: true } : e
-    case 'redibujar': return e.flujo.id === a.flujo.id ? { ...abrir(a.flujo, e.enDisco, e.apertura + 1), guardado: e.guardado } : e
+    case 'guardado': return e.flujo.id === a.flujo.id ? { ...e, guardado: a.flujo, enDisco: true, grupo: undefined } : e
+    case 'redibujar': return e.flujo.id === a.flujo.id ? { ...abrir(a.flujo, e.enDisco, e.apertura + 1), guardado: e.guardado, pasado: recordar(e) } : e
     case 'cambiar': {
-      const s = conFlujo(e, a.cambio(e.flujo))
+      const s = conFlujo(e, a.cambio(e.flujo), a.grupo)
       return a.seleccion ? { ...s, seleccion: a.seleccion } : s
     }
+    case 'deshacer':
+    case 'rehacer': {
+      const [de, hacia] = a.tipo === 'deshacer' ? (['pasado', 'futuro'] as const) : (['futuro', 'pasado'] as const)
+      const flujo = e[de].at(-1)
+      // A mitad de un arrastre, el nodo volvería a moverse al soltarlo.
+      if (!flujo || Object.keys(e.arrastre).length) return e
+      return { ...poner(e, flujo), [de]: e[de].slice(0, -1), [hacia]: [...e[hacia], e.flujo] }
+    }
+    case 'ir': return e.flujo.nodos.some((n) => n.id === a.id) ? { ...e, seleccion: [a.id], mirar: { id: a.id }, grupo: undefined } : e
     case 'renombrar': {
+      if (e.flujo.nodos.find((n) => n.id === a.id)?.nombre === a.nombre) return e
       const renombre = e.renombre?.id === a.id ? e.renombre : { id: a.id, nodos: e.flujo.nodos }
-      return { ...conFlujo(e, { ...e.flujo, nodos: renombrar(renombre.nodos, a.id, a.nombre) }), renombre }
+      return { ...conFlujo(e, { ...e.flujo, nodos: renombrar(renombre.nodos, a.id, a.nombre) }, `nombre ${a.id}`), renombre }
     }
     case 'conectar': {
       const flujo = a.id ? reconectar(e.flujo, a.id, a.conexion) : conectar(e.flujo, a.conexion)
@@ -78,6 +107,7 @@ export function reducir(e: Editor, a: Accion): Editor {
       const medidas = sinPrototipo(e.medidas)
       const arrastre = sinPrototipo(e.arrastre)
       const lugares = new Map<string, Punto>()
+      const arrastrados = Object.keys(e.arrastre).length > 0
       for (const c of a.cambios.getByType('dimensions')) if (c.dimensions) medidas[c.id] = c.dimensions
       for (const c of a.cambios.getByType('position')) {
         if (c.dragging) { if (c.position) arrastre[c.id] = c.position; continue }
@@ -85,12 +115,20 @@ export function reducir(e: Editor, a: Accion): Editor {
         delete arrastre[c.id]
         if (p) lugares.set(c.id, { x: Math.round(p.x), y: Math.round(p.y) })
       }
-      const seleccion = seleccionar(e.seleccion, a.cambios.getByType('select'))
-      return conFlujo({ ...e, medidas, arrastre, seleccion }, borrar(mover(e.flujo, lugares), a.cambios.getByType('remove').map((c) => c.id)))
+      const elegidos = a.cambios.getByType('select')
+      const seleccion = seleccionar(e.seleccion, elegidos)
+      const borrados = a.cambios.getByType('remove').map((c) => c.id)
+      // Varias pulsaciones seguidas de las flechas son un solo movimiento.
+      const grupo = arrastrados || borrados.length || !lugares.size ? undefined : `mover ${[...lugares.keys()].join(' ')}`
+      return conFlujo({ ...e, medidas, arrastre, seleccion, grupo: elegidos.length ? undefined : e.grupo }, borrar(mover(e.flujo, lugares), borrados), grupo)
     }
-    case 'conexiones': return conFlujo({ ...e, seleccion: seleccionar(e.seleccion, a.cambios.getByType('select')) }, borrar(e.flujo, a.cambios.getByType('remove').map((c) => c.id)))
+    case 'conexiones': return conFlujo({ ...e, grupo: undefined, seleccion: seleccionar(e.seleccion, a.cambios.getByType('select')) }, borrar(e.flujo, a.cambios.getByType('remove').map((c) => c.id)))
   }
 }
+
+/** Lo que falta para crear el código, y en qué nodo. */
+export const problemasDe = (f: Flujo): Problema[] => [...revisarFlujo(f), ...f.nodos.filter((n) => n.notas.trim())
+  .map((n) => ({ nodo: n.id, mensaje: `«${n.nombre}» tiene «Instrucciones para la IA», que todavía no funcionan. Bórralas.` }))]
 
 const igual = (s: string) => s.trim().toLocaleLowerCase('es')
 
