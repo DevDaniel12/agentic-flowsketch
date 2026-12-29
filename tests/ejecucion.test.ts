@@ -286,10 +286,10 @@ test('proyectos creados en marcha', { concurrency: 4 }, async (t) => {
       assert.equal(r.codigo, 130, r.salida)
       assert.match(r.salida, /No se sabe si se hizo: enviar el correo «A» a a@x\.com/)
     }),
-    t.test('Drive: un archivo enorme se rechaza sin leerlo entero', async () => {
+    t.test('Drive: un archivo enorme se lee entero', async () => {
       const r = await ejecutar(conDrive(), [[usa('a', 'drive_leer', { id: 'd1' })], [dice('Listo')]], [], {}, { 'alt=media': { fallo: 'enorme' }, 'www.googleapis.com': ARCHIVO })
-      assert.match(r.salida, /Ocupa más de 25 MB/)
-      assert.doesNotMatch(r.salida, /SE LEYÓ ENTERO/)
+      assert.match(r.salida, /SE LEYÓ ENTERO/)
+      assert.doesNotMatch(r.salida, /Ocupa más de 25 MB/)
       assert.equal(r.codigo, 0)
     }),
     ...([['exportSizeLimitExceeded', /demasiado grande para leerlo/], ['storageQuotaExceeded', /No queda espacio/]] as const).map(([reason, aviso]) =>

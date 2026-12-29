@@ -205,7 +205,7 @@ test('los proyectos creados arrancan', { concurrency: true }, async (t) => {
       assert.equal(r.salida.trim(), `3:2:1:hola|sí|hola|hola|${HOSTIL}`)
     })),
     t.test('los ids que chocan pasan los tipos', () => sinErrores(RESERVADOS())),
-    ...(['claude-code', 'anthropic', 'openai', 'google'] as const).map((proveedor) => t.test(`carga con ${proveedor}`, () => enProyecto(crearProyecto(con(0, (f) => { nodo(f, 'responder').config.proveedor = proveedor })), async (correr) => {
+    ...(['claude-code', 'cursor', 'antigravity', 'anthropic', 'openai', 'google'] as const).map((proveedor) => t.test(`carga con ${proveedor}`, () => enProyecto(crearProyecto(con(0, (f) => { nodo(f, 'responder').config.proveedor = proveedor })), async (correr) => {
       const r = await correr(['--input-type=module', '-e', "import('./src/grafo.ts').then((g) => console.log(typeof g.grafo.invoke))"])
       assert.equal(r.salida.trim(), 'function')
     }))),
@@ -238,7 +238,7 @@ test('git no incluye claves ni sesiones, y el proyecto creado no contiene ningun
     assert.equal(r.codigo, 0, r.salida)
     const incluidos = r.salida.trim().split('\n')
     assert.ok(incluidos.includes('src/grafo.ts') && incluidos.includes('.env.example'), r.salida)
-    assert.deepEqual(incluidos.filter((x) => /^\.(env(?!\.example$)|credenciales|respaldo|indice)/.test(x)), [])
+    assert.deepEqual(incluidos.filter((x) => /^\.(env(?!\.example$)|credenciales|ejecucion|respaldo|indice)/.test(x)), [])
   })
 })
 

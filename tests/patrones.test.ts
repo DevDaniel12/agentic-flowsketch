@@ -311,8 +311,11 @@ test('revisarFlujo rechaza lo que no se puede garantizar', () => {
     ['{{tarea}} fuera de un trabajador', 'inicio > p1\np1 > fin', [/^p1: .*\{\{tarea\}\}, que solo existe/], { p1: { texto: '{{ Tarea }}' } }],
     ['un resultado que aún no existe', 'inicio > p1 p2\np1 > u1\np2 > u1\nu1 > fin', [/^p1: .*usa \{\{P2\}\}, que trabaja a la vez/], { p1: { texto: '{{p2}}' } }],
     ['dos navegadores a la vez', 'inicio > g1 g2\ng1 > u1\ng2 > u1\nu1 > fin', [/^g2: .*el mismo navegador/], { g1: { servicio: 'web' }, g2: { servicio: 'web' } }],
+    ['dos páginas a la vez con dos navegadores', 'inicio > g1 g2\ng1 > u1\ng2 > u1\nu1 > fin', [], { g1: { servicio: 'web', navegadores: 2 }, g2: { servicio: 'web', navegadores: 2 } }],
+    ['tres páginas a la vez con dos navegadores', 'inicio > g1 g2 g3\ng1 > u1\ng2 > u1\ng3 > u1\nu1 > fin', [/^g1: .*usarían a la vez 3 navegadores y hay 2/], { g1: { servicio: 'web', navegadores: 2 }, g2: { servicio: 'web', navegadores: 2 }, g3: { servicio: 'web', navegadores: 2 } }],
     ['dos Unir que se esperan', 'inicio > p1 p2\np1 > u1\np2 > u2\nu1 > c1\nc1:si > fin\nc1:no > u2\nu2 > c2\nc2:si > fin2\nc2:no > u1', [/^u1: .*se esperarían el uno al otro/, /^u2: .*se esperarían/]],
     ['varias tareas en un navegador', 'inicio > o1\no1 > g1\ng1 > u1\nu1 > fin', [/^g1: .*solo hay un navegador/], { g1: { servicio: 'web' } }],
+    ['varias tareas con tres navegadores', 'inicio > o1\no1 > g1\ng1 > u1\nu1 > fin', [], { g1: { servicio: 'web', navegadores: 3 } }],
     ...['Uno', '', Array.from({ length: 9 }, (_, i) => `R${i}`).join('\n')].map((rutas, i): [string, string, RegExp[], Record<string, Config>] => [
       `rutas ${i}`, 'inicio > p1\np1 > fin', [/^r1: .*entre 2 y 8 caminos con nombres distintos/], { r1: { rutas } }]),
   ]

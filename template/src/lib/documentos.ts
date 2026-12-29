@@ -17,8 +17,10 @@ export type Fragmento = { archivo: string; texto: string }
 type Documento = { clave: string; archivo: string; completo: string; texto: string }
 
 const RAIZ = path.resolve(import.meta.dirname, '../..')
-/** Lo que se lee de cada origen, como mucho. Evita agotar la memoria con una carpeta o un enlace enormes. */
-export const LIMITES = { archivos: 2000, vistos: 50_000, bytes: 25_000_000, texto: 20_000_000, hoja: 2_000_000, espera: 30_000 }
+/** Topes de una carpeta o un enlace. `bytes` corta una descompresión bomba. `aviso` avisa si algo pesa más de 1 GB. `espera` es el tiempo sin datos, no el de la lectura entera. */
+export const LIMITES = { archivos: 2000, vistos: 50_000, bytes: 25_000_000, aviso: 1_000_000_000, texto: 20_000_000, hoja: 2_000_000, espera: 30_000 }
+const peso = (n: number) => (n >= 1_000_000_000 ? `${(n / 1_000_000_000).toFixed(1)} GB` : n >= 1_000_000 ? `${Math.ceil(n / 1_000_000)} MB` : `${n} bytes`)
+export const avisarSiPesado = (nombre: string, tamano: number) => { if (tamano > LIMITES.aviso) avisar(`«${nombre}» pesa ${peso(tamano)}. Se lee igual.`) }
 
 /** No se pudo hablar con el sitio, o falló él. Se puede usar la última copia guardada. */
 export class SinConexion extends Error {}
@@ -164,12 +166,14 @@ async function leerCarpeta(origen: Extract<Origen, { tipo: 'carpeta' }>): Promis
   const { guardado, indice } = await leerIndice<EnDisco>(rutaIndice)
   const nuevo: Record<string, EnDisco> = {}
   let total = 0
+  let pesoCarpeta = 0
   for (const ruta of rutas) {
     const archivo = path.relative(base, ruta).replaceAll('\\', '/')
     try {
       // `ctime` cambia con el contenido aunque se conserven el tamaño y la fecha de modificación.
       const { size: tamano, mtimeMs: modificado, ctimeMs: cambiado } = await stat(ruta)
-      if (tamano > LIMITES.bytes) throw new Error(`ocupa más de ${LIMITES.bytes / 1e6} MB`)
+      pesoCarpeta += tamano
+      avisarSiPesado(archivo, tamano)
       const previo = indice[archivo]
       const vale = previo?.tamano === tamano && previo.modificado === modificado && previo.cambiado === cambiado && typeof previo.texto === 'string'
       const texto = vale ? previo.texto : await textoDeArchivo(archivo, await readFile(ruta))
@@ -186,6 +190,7 @@ async function leerCarpeta(origen: Extract<Origen, { tipo: 'carpeta' }>): Promis
     }
   }
   if (!rutas.length) avisar(`no hay documentos que se puedan leer en «${origen.ruta}».`)
+  avisarSiPesado(origen.ruta, pesoCarpeta)
   avisarOmitidos(omitidos, `«${origen.ruta}»`)
   const contenido = JSON.stringify(nuevo)
   if (contenido !== guardado) await guardarIndice(rutaIndice, contenido)
@@ -237,40 +242,44 @@ type DeEnlace = { direccion: string; etag?: string; fecha?: string; texto: strin
 type Respuesta = { estado: number; cabeceras: http.IncomingHttpHeaders; datos: Buffer }
 
 /** Una sola petición, sin seguir redirecciones. Se conecta a la misma IP que se revisó. */
-async function pedir(url: URL, condicion: http.OutgoingHttpHeaders, signal: AbortSignal): Promise<Respuesta> {
+async function pedir(url: URL, condicion: http.OutgoingHttpHeaders): Promise<Respuesta> {
   const ips = await revisarDireccion(url.href)
   if (!ips) throw new SinConexion(`no encontré el sitio «${url.hostname}». Revisa el enlace y tu conexión`)
   if (!ips.length) throw new Error(`lleva a «${url.hostname}», que no es una dirección pública, y no se lee`)
   return new Promise((listo, fallar) => {
-    const sinConexion = (error: Error) => fallar(new SinConexion(signal.aborted ? 'el sitio tardó demasiado en responder' : `no se pudo conectar con «${url.hostname}» (${(error as NodeJS.ErrnoException).code ?? error.message})`))
+    let idle: ReturnType<typeof setTimeout>
+    let colgado = false
+    const armar = () => { clearTimeout(idle); idle = setTimeout(() => { colgado = true; peticion.destroy(); fallar(new SinConexion('el sitio tardó demasiado en responder')) }, LIMITES.espera) }
+    const sinConexion = (error: Error) => { if (!colgado) fallar(new SinConexion(`no se pudo conectar con «${url.hostname}» (${(error as NodeJS.ErrnoException).code ?? error.message})`)) }
     // `agent: false` evita un proxy del entorno, que buscaría la IP por su cuenta.
     const peticion = (url.protocol === 'https:' ? https : http).get(url, {
-      agent: false, lookup: fijarIps(ips), signal,
+      agent: false, lookup: fijarIps(ips),
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; FlowSketch)', Accept: 'text/html, application/pdf, text/plain, text/markdown, */*;q=0.5', 'Accept-Language': 'es, *;q=0.5', 'Accept-Encoding': 'identity', ...condicion },
     }, (r) => {
-      const acabar = (datos: Buffer) => listo({ estado: r.statusCode!, cabeceras: r.headers, datos })
+      const acabar = (datos: Buffer) => { clearTimeout(idle); listo({ estado: r.statusCode!, cabeceras: r.headers, datos }) }
       r.on('error', sinConexion)
       if (r.statusCode! < 200 || r.statusCode! > 299) { acabar(Buffer.alloc(0)); return void peticion.destroy() }
       const trozos: Buffer[] = []
       let total = 0
       r.on('data', (d: Buffer) => {
+        armar()
         trozos.push(d)
-        if ((total += d.length) > LIMITES.bytes) { fallar(new Error(`ocupa más de ${LIMITES.bytes / 1e6} MB`)); peticion.destroy() }
+        total += d.length
       })
-      r.on('end', () => acabar(Buffer.concat(trozos)))
+      r.on('end', () => { avisarSiPesado(url.pathname, total); acabar(Buffer.concat(trozos)) })
     })
     peticion.on('error', sinConexion)
+    armar()
   })
 }
 
 /** Lee un enlace público y revisa cada redirección. Devuelve `previo` si el sitio dice que no cambió. */
 async function descargar(enlace: string, previo?: DeEnlace): Promise<DeEnlace> {
-  const signal = AbortSignal.timeout(LIMITES.espera)
   let url = new URL(enlace)
   for (let saltos = 0; saltos <= 5; saltos++) {
     if (url.hostname === 'accounts.google.com') throw new Error('pide iniciar sesión. Usa un enlace que se pueda abrir sin cuenta')
     const condicion: http.OutgoingHttpHeaders = previo?.direccion !== url.href ? {} : previo.etag ? { 'If-None-Match': previo.etag } : previo.fecha ? { 'If-Modified-Since': previo.fecha } : {}
-    const { estado, cabeceras, datos } = await pedir(url, condicion, signal)
+    const { estado, cabeceras, datos } = await pedir(url, condicion)
     if (estado === 304 && Object.keys(condicion).length) return previo!
     if ([301, 302, 303, 307, 308].includes(estado) && cabeceras.location && URL.canParse(cabeceras.location, url)) {
       url = new URL(cabeceras.location, url)

@@ -55,7 +55,8 @@ async function correr(f: Flujo, base: string, respuesta: string, extra: Record<s
 }
 
 test('con Claude Code el proyecto no pide ninguna clave', () => {
-  const f = ejemplo('Pregunta a tus documentos')
+  const f = usarProveedor(ejemplo('Pregunta a tus documentos'), 'claude-code')
+  assert.equal(f.nodos.find((n) => usaIA(n))!.config.proveedor, 'claude-code')
   const p = crearProyecto(f)
   assert.doesNotMatch(p['.env.example']!, /API_KEY/)
   assert.doesNotMatch(p['README.md']!, /\.env/)
@@ -133,7 +134,7 @@ test('no se abren más de tres a la vez y todos terminan', { timeout: 120_000 },
 test('«Pregunta a tus documentos» responde con la suscripción', { timeout: 120_000 }, async (t) => {
   const { base, mandar, diario } = await conFalso(t)
   mandar({ dato: { result: 'Abre a las nueve [horario.md]' } })
-  const r = await correr(ejemplo('Pregunta a tus documentos'), base, 'si', { 'documentos/horario.md': 'La oficina abre a las nueve.' })
+  const r = await correr(usarProveedor(ejemplo('Pregunta a tus documentos'), 'claude-code'), base, 'si', { 'documentos/horario.md': 'La oficina abre a las nueve.' })
   assert.equal(r.codigo, 0, r.salida)
   assert.match(r.salida, /Abre a las nueve \[horario\.md\]\s*$/)
   assert.match((await diario())[0]!.entrada, /La oficina abre a las nueve\./)
@@ -143,7 +144,7 @@ for (const [respuesta, enviados] of [['no', 0], ['si', 1]] as const) {
   test(`Gmail con la suscripción: al responder «${respuesta}» se envían ${enviados}`, { timeout: 120_000 }, async (t) => {
     const { base, mandar } = await conFalso(t)
     mandar({ serie: [usa('gmail_enviar', { para: 'ana@ejemplo.com', asunto: 'Hola', texto: 'Hola, Ana' }), dice('Terminé')] })
-    const r = await correr(ejemplo('Responder un correo'), base, respuesta)
+    const r = await correr(usarProveedor(ejemplo('Responder un correo'), 'claude-code'), base, respuesta)
     assert.equal(r.codigo, 0, r.salida)
     assert.match(r.salida, /¿Aprobar\?/)
     assert.match(r.salida, /Terminé\s*$/)

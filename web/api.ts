@@ -24,16 +24,22 @@ async function llamar<T>(ruta: string, cuerpo?: unknown, senal?: AbortSignal): P
 export const pedirEstado = () => llamar<{ ia: string | null }>('/api/estado')
 export const listarFlujos = () => llamar<Guardado[]>('/api/flujos')
 export const abrirFlujo = (archivo: string) => llamar<Flujo>(`/api/flujos/${archivo}`)
-export const guardarFlujo = (flujo: Flujo) => llamar<{ archivo: string }>('/api/flujos', { flujo })
+export const guardarFlujo = (flujo: Flujo) => llamar<{ archivo: string; carpeta?: string }>('/api/flujos', { flujo })
+export const elegirCarpeta = (titulo: string, ruta?: string, crear = false) => llamar<{ carpeta: string | null }>('/api/carpeta', { titulo, ruta, crear })
+export const abrirCarpeta = (carpeta?: string) => llamar<Flujo | { carpeta: null }>('/api/abrir-carpeta', carpeta ? { carpeta } : {})
+export const leerCarpetaAgente = (carpeta?: string) => llamar<{ carpeta: string | null; texto?: string }>('/api/agente', carpeta ? { carpeta } : {})
 export const crearCodigo = (flujo: Flujo, confirmar: boolean, senal: AbortSignal) => llamar<Codigo>('/api/codigo', { flujo, confirmar }, senal)
-export const dibujarFlujo = (flujo: Flujo, peticion: string, senal: AbortSignal) => llamar<{ flujo: Flujo; explicacion: string }>('/api/dibujar', { flujo, peticion }, senal)
+export const dibujarFlujo = (flujo: Flujo, peticion: string, senal: AbortSignal, eleccion?: { proveedor: string; modelo: string }) => llamar<{ flujo: Flujo; explicacion: string }>('/api/dibujar', { flujo, peticion, ...eleccion }, senal)
 export const listarDocumentos = (flujo: Flujo) => llamar<Documentos>('/api/documentos', { flujo })
 export const guardarDocumento = (flujo: Flujo, carpeta: string, nombre: string, datos: string) => llamar<Documentos>('/api/documentos', { flujo, carpeta, nombre, datos })
 export const responderEjecucion = (ejecucion: string, id: string, aprobado: boolean) => llamar<object>('/api/responder', { ejecucion, id, aprobado })
+export type Avance = { hay: true; entrada: string; hilo: string; hechos: string[] } | { hay: false }
+export const pedirAvance = (flujo: Flujo) => llamar<Avance>('/api/avance', { flujo })
+export const borrarAvance = (flujo: Flujo) => llamar<object>('/api/avance-borrar', { flujo })
 
 /** Ejecuta el flujo y entrega cada suceso en cuanto llega. */
-export async function ejecutarFlujo(flujo: Flujo, entrada: string, reconectar: boolean, senal: AbortSignal, alLlegar: (s: Suceso) => void): Promise<void> {
-  const r = await pedir('/api/ejecutar', { flujo, entrada, reconectar }, senal)
+export async function ejecutarFlujo(flujo: Flujo, entrada: string, reconectar: boolean, senal: AbortSignal, alLlegar: (s: Suceso) => void, continuar = false): Promise<void> {
+  const r = await pedir('/api/ejecutar', { flujo, entrada, reconectar, continuar }, senal)
   if (!r.ok || !r.body) throw new Error((await r.json().catch(() => null))?.error ?? 'FlowSketch no pudo responder. El detalle está en la terminal.')
   let resto = ''
   let acabo = false

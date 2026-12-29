@@ -6,7 +6,7 @@ import { enLinea } from './aprobacion.ts'
 
 const ARCHIVO = path.resolve(import.meta.dirname, '../../.credenciales/google.json')
 const ESPERA = 60_000
-const MAXIMO = 25_000_000
+const AVISO_PESO = 1_000_000_000
 
 /** `dudoso` indica que Google pudo recibir la petición aunque no llegara su respuesta. */
 class FalloGoogle extends Error {
@@ -69,28 +69,36 @@ function explicar(estado: number, cuerpo: string): string {
   return `No aceptó la petición: ${enLinea(cuerpo.match(/"message":\s*"([^"]*)"/)?.[1] ?? 'sin motivo').slice(0, 300)}`
 }
 
-/** Lo que responde Google, sin guardar en memoria más de `MAXIMO`: un archivo ajeno puede ser enorme. */
-async function leerTodo(respuesta: Response): Promise<Buffer<ArrayBuffer>> {
+/** Lo que responde Google. Si pesa más de 1 GB se avisa y se lee igual. */
+async function leerTodo(respuesta: Response, alDato?: () => void): Promise<Buffer<ArrayBuffer>> {
   const trozos: Uint8Array[] = []
   let total = 0
   for await (const t of respuesta.body ?? []) {
-    if ((total += t.length) > MAXIMO) throw new FalloGoogle(`Ocupa más de ${MAXIMO / 1e6} MB y no se puede leer.`)
+    alDato?.()
+    total += t.length
     trozos.push(t)
   }
+  if (total > AVISO_PESO) console.warn(`Aviso: el archivo de Google pesa ${(total / 1_000_000_000).toFixed(1)} GB. Se lee igual.`)
   return Buffer.concat(trozos)
 }
 
 async function pedir(url: string, opciones: RequestInit): Promise<Response> {
   const token = await llave()
+  const corte = new AbortController()
+  let idle: ReturnType<typeof setTimeout>
+  const armar = () => { clearTimeout(idle); idle = setTimeout(() => corte.abort(), ESPERA) }
+  armar()
   try {
-    const respuesta = await fetch(url, { ...opciones, headers: { ...opciones.headers, Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(ESPERA) })
-    // Se lee aquí para que el límite de tiempo cubra también el contenido.
-    const datos = await leerTodo(respuesta)
+    const respuesta = await fetch(url, { ...opciones, headers: { ...opciones.headers, Authorization: `Bearer ${token}` }, signal: corte.signal })
+    // El tiempo corre solo mientras no llegan datos: un archivo grande puede tardar.
+    const datos = await leerTodo(respuesta, armar)
     if (respuesta.ok) return new Response(datos)
     throw new FalloGoogle(`Google respondió ${respuesta.status}. ${explicar(respuesta.status, new TextDecoder().decode(datos))}`, respuesta.status >= 500)
   } catch (error) {
     if (error instanceof FalloGoogle) throw error
-    throw new FalloGoogle((error as Error)?.name === 'TimeoutError' ? 'Google tardó demasiado en responder.' : 'No se pudo hablar con Google. Revisa tu conexión.', true)
+    throw new FalloGoogle((error as Error)?.name === 'TimeoutError' || (error as Error)?.name === 'AbortError' ? 'Google tardó demasiado en responder.' : 'No se pudo hablar con Google. Revisa tu conexión.', true)
+  } finally {
+    clearTimeout(idle!)
   }
 }
 

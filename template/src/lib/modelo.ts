@@ -1,9 +1,11 @@
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models'
 import { HumanMessage, SystemMessage } from '@langchain/core/messages'
+import { conAgente, textoDeAgente } from './agente.ts'
 import type { Tarea } from './estado.ts'
 
-export async function preguntar(modelo: BaseChatModel, sistema: string, mensaje: string): Promise<string> {
-  const respuesta = await modelo.invoke([...(sistema.trim() ? [new SystemMessage(sistema)] : []), new HumanMessage(mensaje)])
+export async function preguntar(modelo: BaseChatModel, sistema: string, mensaje: string, agente = ''): Promise<string> {
+  const reglas = conAgente(sistema, await textoDeAgente(agente))
+  const respuesta = await modelo.invoke([...(reglas.trim() ? [new SystemMessage(reglas)] : []), new HumanMessage(mensaje)])
   if (!respuesta.text.trim()) throw new Error('El modelo no devolvió texto.')
   return respuesta.text
 }
@@ -33,8 +35,9 @@ export async function decidir(modelo: BaseChatModel, pregunta: string, texto: st
  */
 async function exigir<T>(modelo: BaseChatModel, sistema: string, mensaje: string, leer: (respuesta: string) => T | undefined, fallo: string): Promise<T> {
   let respuesta = ''
+  const reglas = sistema
   for (const correccion of ['', '\n\nTu respuesta anterior no tenía la forma pedida. Responde solo con lo que se pide, sin nada más.']) {
-    respuesta = (await modelo.invoke([new SystemMessage(sistema), new HumanMessage(mensaje + correccion)])).text.trim()
+    respuesta = (await modelo.invoke([new SystemMessage(reglas), new HumanMessage(mensaje + correccion)])).text.trim()
     const leida = leer(respuesta)
     if (leida !== undefined) return leida
   }

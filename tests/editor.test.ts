@@ -134,6 +134,9 @@ test('al cambiar de proveedor no se queda el modelo de otro', () => {
   const con = (p: string, g = f) => ponerCampo(g, 'm', 'proveedor', p)
   assert.equal(con('openai').nodos.at(-1)!.config.modelo, '')
   assert.equal(con('anthropic', con('openai')).nodos.at(-1)!.config.modelo, configInicial('modelo').modelo)
+  assert.equal(con('cursor').nodos.at(-1)!.config.modeloCursor, 'grok-4.7-high')
+  assert.equal(con('antigravity').nodos.at(-1)!.config.modeloAgy, 'gemini-helium-high')
+  assert.equal(con('claude-code', con('cursor')).nodos.at(-1)!.config.modeloClaude, 'cuenta')
 })
 
 test('«Tarea» no sirve como nombre', () => {
