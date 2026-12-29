@@ -67,7 +67,11 @@ export function App() {
     if (sinGuardar.current) do { f = ultimo.current; await guardar(f) } while (f !== ultimo.current)
     return f
   }
-  const control = useEjecucion(guardado)
+  const control = useEjecucion(guardado, () => {
+    const e = modeloElegido
+    const modelo = e.proveedor === 'cursor' ? e.modeloCursor : e.proveedor === 'antigravity' ? e.modeloAgy : e.proveedor === 'claude-code' ? e.modeloClaude : e.modelo
+    return { proveedor: e.proveedor, modelo }
+  })
   const enMarcha = control.ejecucion?.fase === 'marcha'
   const crear = () => {
     const faltan = problemasDe(flujo)

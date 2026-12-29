@@ -28,7 +28,8 @@ export const guardarFlujo = (flujo: Flujo) => llamar<{ archivo: string; carpeta?
 export const elegirCarpeta = (titulo: string, ruta?: string, crear = false) => llamar<{ carpeta: string | null }>('/api/carpeta', { titulo, ruta, crear })
 export const abrirCarpeta = (carpeta?: string) => llamar<Flujo | { carpeta: null }>('/api/abrir-carpeta', carpeta ? { carpeta } : {})
 export const leerCarpetaAgente = (carpeta?: string) => llamar<{ carpeta: string | null; texto?: string }>('/api/agente', carpeta ? { carpeta } : {})
-export const crearCodigo = (flujo: Flujo, confirmar: boolean, senal: AbortSignal) => llamar<Codigo>('/api/codigo', { flujo, confirmar }, senal)
+export const crearCodigo = (flujo: Flujo, confirmar: boolean, senal: AbortSignal, extra: { proveedor?: string; modelo?: string; reusar?: boolean } = {}) =>
+  llamar<Codigo>('/api/codigo', { flujo, confirmar, ...extra }, senal)
 export const dibujarFlujo = (flujo: Flujo, peticion: string, senal: AbortSignal, eleccion?: { proveedor: string; modelo: string }) => llamar<{ flujo: Flujo; explicacion: string }>('/api/dibujar', { flujo, peticion, ...eleccion }, senal)
 export const listarDocumentos = (flujo: Flujo) => llamar<Documentos>('/api/documentos', { flujo })
 export const guardarDocumento = (flujo: Flujo, carpeta: string, nombre: string, datos: string) => llamar<Documentos>('/api/documentos', { flujo, carpeta, nombre, datos })

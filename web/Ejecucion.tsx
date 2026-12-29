@@ -157,6 +157,7 @@ export function PanelEjecucion({ control, flujo }: { control: Control; flujo: Fl
         )}
         {fase === 'pregunta' && !reanudar && (
           <form onSubmit={(ev) => { ev.preventDefault(); correr() }}>
+            {proyecto?.resumen && <p role="status">{proyecto.resumen}</p>}
             {proyecto?.respaldo && <div className="ruta"><span>Lo que editaste a mano está en <code>{proyecto.respaldo}</code></span><Copiar texto={proyecto.respaldo} que="carpeta de la copia" /></div>}
             {proyecto && <Archivos flujo={ejecucion.flujo!} />}
             <div className="entrada">
@@ -187,6 +188,7 @@ export function PanelEjecucion({ control, flujo }: { control: Control; flujo: Fl
             </div>
           </>
         )}
+        {fase === 'lista' && proyecto?.resumen && <p role="status">{proyecto.resumen}</p>}
         {fase === 'lista' && entregas.map((e, i) => <Resultado key={i} entrega={e} proyecto={nombreArchivo(ejecucion.flujo!.nombre)} carpeta={ejecucion.flujo?.carpeta} solo={entregas.length === 1} />)}
         {avisos.length > 0 && <details className="avisos"><summary>Lo que fue contando el flujo ({avisos.length})</summary><ul>{avisos.map((a, i) => <li key={i}>{a}</li>)}</ul></details>}
         {proyecto && fase !== 'marcha' && (

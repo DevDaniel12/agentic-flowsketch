@@ -127,8 +127,7 @@ export function reducir(e: Editor, a: Accion): Editor {
 }
 
 /** Lo que falta para crear el código, y en qué nodo. */
-export const problemasDe = (f: Flujo): Problema[] => [...revisarFlujo(f), ...f.nodos.filter((n) => n.notas.trim())
-  .map((n) => ({ nodo: n.id, mensaje: `«${n.nombre}» tiene «Instrucciones para la IA», que todavía no funcionan. Bórralas.` }))]
+export const problemasDe = (f: Flujo): Problema[] => revisarFlujo(f)
 
 const igual = (s: string) => s.trim().toLocaleLowerCase('es')
 

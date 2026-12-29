@@ -8,11 +8,11 @@ import { Aviso, leerFlujo, nombreArchivo, renovarNombres, revisarFlujo, usaIA, t
 import { crearProyecto, RAIZ } from './codigo.ts'
 import { dibujar, elegirIA, programar, type IA } from './ia.ts'
 import { borrarAvance, ejecutarProyecto, guardarDocumento, leerAvance, listarDocumentos, responder as responderEjecucion, type Programa, type Suceso } from './ejecutar.ts'
-import { buscarCambios, comprobar, escribirEntero, guardarProyecto, sinEnlaces } from './proyecto.ts'
+import { buscarCambios, carpetaDe, comprobar, escribirEntero, guardarProyecto, sinEnlaces } from './proyecto.ts'
 import { carpetaUsable, elegirCarpeta } from './carpeta.ts'
 import { leerAgente } from '../shared/agente.ts'
 
-/** `instrucciones` permite que la IA adapte el código de un nodo. Apagado: la revisión de ese código todavía deja pasar órdenes ajenas. */
+/** `instrucciones` permite que la IA adapte el código de un nodo. */
 type Opciones = { ia?: IA; iaVisible?: string | null; datos?: string; dist?: string; instrucciones?: boolean; programa?: Programa; estaticos?: (p: IncomingMessage, r: ServerResponse) => void }
 
 function eleccionDelFlujo(f: Flujo): { proveedor?: string; modelo?: string } {
@@ -23,6 +23,13 @@ function eleccionDelFlujo(f: Flujo): { proveedor?: string; modelo?: string } {
   const clave = proveedor === 'cursor' ? 'modeloCursor' : proveedor === 'antigravity' ? 'modeloAgy' : proveedor === 'claude-code' ? 'modeloClaude' : 'modelo'
   const modelo = String(nodos[0]!.config[clave] ?? '')
   return nodos.every((n) => String(n.config[clave] ?? '') === modelo) ? { proveedor, modelo } : { proveedor }
+}
+
+function eleccionDelPedido(f: Flujo, cuerpo: Record<string, unknown>): { proveedor?: string; modelo?: string } {
+  return f.nodos.some(usaIA) ? eleccionDelFlujo(f) : {
+    proveedor: typeof cuerpo.proveedor === 'string' ? cuerpo.proveedor : undefined,
+    modelo: typeof cuerpo.modelo === 'string' ? cuerpo.modelo : undefined,
+  }
 }
 
 async function leerCuerpo(p: IncomingMessage, maximo = 2_000_000): Promise<Record<string, unknown>> {
@@ -94,7 +101,7 @@ async function servirDist(base: string, p: IncomingMessage, r: ServerResponse): 
   r.end(datos)
 }
 
-export function crearServidor({ ia, iaVisible, datos = RAIZ, dist = path.join(RAIZ, 'dist'), instrucciones = false, programa, estaticos = (p, r) => void servirDist(dist, p, r).catch((e) => falloAlServir(e, r)) }: Opciones = {}) {
+export function crearServidor({ ia, iaVisible, datos = RAIZ, dist = path.join(RAIZ, 'dist'), instrucciones = true, programa, estaticos = (p, r) => void servirDist(dist, p, r).catch((e) => falloAlServir(e, r)) }: Opciones = {}) {
   const flujos = path.resolve(datos, 'flujos')
   const proyectos = path.resolve(datos, 'proyectos')
   const conIA = (eleccion: { proveedor?: string; modelo?: string } = {}): IA => {
@@ -202,17 +209,20 @@ export function crearServidor({ ia, iaVisible, datos = RAIZ, dist = path.join(RA
     }
     if (ruta === '/api/dibujar') {
       if (typeof cuerpo.peticion !== 'string' || !cuerpo.peticion.trim()) throw new Aviso('Escribe qué quieres que haga el flujo.')
-      const eleccion = flujo.nodos.some(usaIA) ? eleccionDelFlujo(flujo) : {
-        proveedor: typeof cuerpo.proveedor === 'string' ? cuerpo.proveedor : undefined,
-        modelo: typeof cuerpo.modelo === 'string' ? cuerpo.modelo : undefined,
-      }
-      return dibujar(conIA(eleccion), flujo, cuerpo.peticion.slice(0, 10_000), senal)
+      return dibujar(conIA(eleccionDelPedido(flujo, cuerpo)), flujo, cuerpo.peticion.slice(0, 10_000), senal)
     }
     if (ruta === '/api/codigo') {
       const problemas = revisarFlujo(flujo)
       if (problemas.length) throw new Aviso(problemas[0]!.mensaje)
       const conNotas = flujo.nodos.find((n) => n.notas.trim())
       if (conNotas && !instrucciones) throw new Aviso(`«${conNotas.nombre}» tiene «Instrucciones para la IA», que todavía no están disponibles. Bórralas para crear el código.`)
+      // Al continuar una ejecución a medias se reutiliza el código ya creado: volver a pedir las instrucciones podría cambiarlo y borrar el avance.
+      if (cuerpo.reusar === true) {
+        try {
+          const carpeta = await carpetaDe(flujo, proyectos)
+          return { carpeta, resumen: '', codigo: await readFile(path.join(carpeta, 'src', 'grafo.ts'), 'utf8') }
+        } catch { /* Si aún no hay proyecto, se crea como siempre. */ }
+      }
       let resumen = ''
       let archivos = crearProyecto(flujo)
       // Antes de comprobar y de llamar a la IA: ese trabajo se perdería si la persona prefiere dejar su código como está.
@@ -221,7 +231,7 @@ export function crearServidor({ ia, iaVisible, datos = RAIZ, dist = path.join(RA
         if (cambiados.length) return { cambiados }
       }
       if (conNotas) {
-        const r = await programar(conIA(eleccionDelFlujo(flujo)), flujo, (propias) => comprobar(crearProyecto(flujo, propias)), senal)
+        const r = await programar(conIA(eleccionDelPedido(flujo, cuerpo)), flujo, (propias) => comprobar(crearProyecto(flujo, propias)), senal)
         archivos = crearProyecto(flujo, r.propias)
         resumen = r.resumen
       } else {
