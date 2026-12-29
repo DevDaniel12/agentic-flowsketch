@@ -87,23 +87,24 @@ const VISIBLE = 350
 const dormir = (ms: number) => new Promise((listo) => setTimeout(listo, ms))
 
 /** `actual` da el flujo que se ve, ya guardado, para que se ejecute siempre lo dibujado. */
-export function useEjecucion(actual: () => Promise<Flujo>) {
+export function useEjecucion(actual: () => Promise<Flujo>, eleccion?: () => { proveedor: string; modelo: string }) {
   const [ejecucion, dar] = useReducer(seguir, undefined)
   const corte = useRef<AbortController>(undefined)
   const abierta = useRef('')
   const preparado = useRef<Flujo>(undefined)
+  const ofrecido = useRef<Flujo>(undefined)
   useEffect(() => () => corte.current?.abort(), [])
 
   const nuevo = () => {
     corte.current?.abort()
     return (corte.current = new AbortController()).signal
   }
-  const preparar = async (confirmar = false): Promise<boolean> => {
+  const preparar = async (confirmar = false, reusar = false): Promise<boolean> => {
     const senal = nuevo()
     dar({ tipo: 'preparar' })
     try {
       const f = await actual()
-      const codigo = await crearCodigo(f, confirmar, senal)
+      const codigo = await crearCodigo(f, confirmar, senal, { ...eleccion?.(), reusar })
       if (senal.aborted) return false
       preparado.current = f
       dar({ tipo: 'preparado', codigo, flujo: f })
@@ -121,7 +122,8 @@ export function useEjecucion(actual: () => Promise<Flujo>) {
       return
     }
     let preparadoAhora = listo === preparado.current
-    if (!preparadoAhora && !await preparar()) return
+    const reusar = continuar && !!ofrecido.current && JSON.stringify(listo) === JSON.stringify(ofrecido.current)
+    if (!preparadoAhora && !await preparar(false, reusar)) return
     // Si se editó mientras se creaba el código, se vuelve a crear con lo que se ve.
     try { listo = await actual() } catch (e) {
       dar({ tipo: 'falloAlPreparar', mensaje: mensajeDe(e) })
@@ -172,7 +174,7 @@ export function useEjecucion(actual: () => Promise<Flujo>) {
     pedir: (flujo: Flujo) => { corte.current?.abort(); preparado.current = undefined; dar({ tipo: 'pedir', flujo }) },
     ofrecer: async (flujo: Flujo) => {
       const avance = await pedirAvance(flujo).catch(() => ({ hay: false as const }))
-      if (avance.hay) dar({ tipo: 'ofrecer', flujo, avance })
+      if (avance.hay) { ofrecido.current = flujo; dar({ tipo: 'ofrecer', flujo, avance }) }
       return avance.hay
     },
     olvidar: async (flujo: Flujo) => { await borrarAvance(flujo).catch(() => {}); dar({ tipo: 'pedir', flujo }) },

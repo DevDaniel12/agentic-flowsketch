@@ -225,7 +225,7 @@ test('cada problema dice en qué nodo está, y se puede ir a él', () => {
   f.nodos.find((n) => n.id === 'b')!.notas = 'En mayúsculas'
   const p = problemasDe(f)
   for (const id of ['inicio', 'a', 'b']) assert.ok(p.some((x) => x.nodo === id && x.mensaje.includes('Conecta')), id)
-  assert.ok(p.some((x) => x.nodo === 'b' && /todavía no funcionan/.test(x.mensaje)))
+  assert.ok(!p.some((x) => /todavía no funcionan/.test(x.mensaje)))
   for (const { crear } of EJEMPLOS) for (const x of problemasDe(crear())) assert.ok(x.nodo, x.mensaje)
   const e = abrir(f, true)
   const ido = reducir(e, { tipo: 'ir', id: 'b' })

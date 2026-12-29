@@ -284,6 +284,33 @@ test('las notas llegan a programar, y una IA que sube permisos o añade código 
   assert.ok(!existsSync(path.join(datos, 'proyectos')))
 })
 
+test('reusar el código al continuar no vuelve a pedir las instrucciones ni borra el avance', { timeout: 120_000 }, async (t) => {
+  let pedidas = 0
+  const f = vacio()
+  f.nodos.push({ id: 'texto', tipo: 'prompt', nombre: 'Texto', x: 0, y: 0, config: { texto: '{{entrada}}' }, notas: 'En mayúsculas' })
+  f.conexiones = [{ id: '', desde: 'inicio', salida: 'salida', hasta: 'texto' }, { id: '', desde: 'texto', salida: 'salida', hasta: 'fin' }]
+  const original = funcionDe(f.nodos.find((n) => n.id === 'texto')!, f)
+  const { datos, enviar } = await abrir(t, {
+    nombre: 'simulada',
+    async pedir() {
+      pedidas++
+      return { resumen: 'Ahora va en mayúsculas.', funciones: [{ id: 'texto', codigo: original.replace('rellenar("{{entrada}}", estado)', 'rellenar("{{entrada}}", estado).toUpperCase()') }] }
+    },
+  })
+  const primero = await enviar('/api/codigo', { flujo: f, confirmar: true })
+  assert.equal(primero.codigo, 200, primero.texto)
+  assert.equal(primero.dato.resumen, 'Ahora va en mayúsculas.')
+  assert.match(primero.dato.codigo, /toUpperCase/)
+  const avance = path.join(primero.dato.carpeta, '.ejecucion')
+  await mkdir(avance)
+  await writeFile(path.join(avance, 'avance.json'), '{}\n')
+  const segundo = await enviar('/api/codigo', { flujo: f, confirmar: true, reusar: true })
+  assert.equal(segundo.codigo, 200, segundo.texto)
+  assert.equal(pedidas, 1)
+  assert.equal(segundo.dato.codigo, primero.dato.codigo)
+  assert.ok(existsSync(path.join(avance, 'avance.json')))
+})
+
 test('crear código guarda el proyecto', { timeout: 120_000 }, async (t) => {
   const { datos, enviar } = await abrir(t)
   const r = await enviar('/api/codigo', { flujo: vacio(), confirmar: false })

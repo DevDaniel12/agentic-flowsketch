@@ -189,18 +189,16 @@ function FormularioConexion({ conexion: c, flujo, enviar }: { conexion: Conexion
   )
 }
 
-/** Las instrucciones todavía no se pueden usar. Solo aparecen si el flujo ya las traía, para poder leerlas y borrarlas. */
+/** Las instrucciones se pueden escribir en los nodos que las admiten. */
 function Instrucciones({ nodo, enviar }: { nodo: Nodo; enviar: Dispatch<Accion> }) {
   const id = useId()
-  const [habia] = useState(!!nodo.notas.trim())
-  if (!habia) return null
-  if (!nodo.notas.trim()) return <p className="aparte" role="status" tabIndex={-1} ref={(e) => e?.focus()}>Instrucciones borradas.</p>
+  if (!TIPOS[nodo.tipo].admiteNotas) return null
   return (
     <div className="campo aparte">
-      <label htmlFor={`${id}-notas`}>Instrucciones para la IA</label>
-      <textarea id={`${id}-notas`} rows={3} readOnly value={nodo.notas} aria-describedby={`${id}-ayuda`} />
-      <small id={`${id}-ayuda`}>Todavía no funcionan. Bórralas para poder crear el código.</small>
-      <button type="button" onClick={() => enviar({ tipo: 'cambiar', cambio: (f) => configurar(f, nodo.id, () => ({ notas: '' })) })}>Borrar instrucciones</button>
+      <label htmlFor={`${id}-notas`}>Instrucciones para la IA <em>opcional</em></label>
+      <textarea id={`${id}-notas`} rows={3} maxLength={4000} value={nodo.notas} aria-describedby={`${id}-ayuda`}
+        onChange={(ev) => { const notas = ev.target.value; enviar({ tipo: 'cambiar', cambio: (f) => configurar(f, nodo.id, () => ({ notas })), grupo: `${nodo.id} notas` }) }} />
+      <small id={`${id}-ayuda`}>Pide un detalle que el dibujo no cubre. No cambia los permisos ni las aprobaciones.</small>
     </div>
   )
 }

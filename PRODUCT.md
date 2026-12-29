@@ -33,10 +33,7 @@ La persona dibuja un flujo con nodos, lo ejecuta y recibe el resultado, sin usar
 - Con una IA conectada, la persona puede describir el flujo o un cambio con sus palabras.
 - Todo cambio en el dibujo se puede deshacer y rehacer hasta abrir otro flujo. Un flujo incompleto no se ejecuta: dice qué falta y en qué nodo.
 - LangSmith es opcional y viene apagado.
-
-Todavía no disponible en el editor:
-
-- «Instrucciones para la IA» en un nodo. El servidor las tiene apagadas. El campo solo aparece si el flujo ya traía texto, para poder borrarlo.
+- En un nodo que lo admite se pueden escribir «Instrucciones para la IA». El código creado las cumple y no gana permisos ni se salta una aprobación.
 
 ## Brand Commitments
 
