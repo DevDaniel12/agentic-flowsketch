@@ -14,7 +14,7 @@ import { leerCsv, leerMarkdown, PEDIDOS, sinValla } from '../shared/salida.ts'
 import { textoDeOffice } from '../template/src/lib/office.ts'
 import { crearExcel, crearWord } from '../template/src/lib/salida.ts'
 import { avanzar, type Marcha } from '../web/ejecucion.ts'
-import { abrir as abrirEditor, heredarModelo, modeloComun, nodoNuevo, ponerCampo, usarEnTodos } from '../web/estado.ts'
+import { abrir as abrirEditor, heredarModelo, modeloComun, nodoNuevo, ponerCampo, usarEnTodos, usarProveedor } from '../web/estado.ts'
 import { EJEMPLOS } from './con-clave.ts'
 import * as originales from '../shared/ejemplos.ts'
 
@@ -89,6 +89,30 @@ for (const decision of [false, 'true', 1, null]) {
     assert.equal(fin(await correr(f, decision))[0]!.texto, 'Descartaste la respuesta.')
   })
 }
+
+test('si se detiene, al continuar no repite los pasos ya hechos', { timeout: 120_000 }, async (t) => {
+  const { json, correr, pedir } = await abrir(t, { guion: [dice('Ideas.'), dice('Borrador.'), dice('Texto final.')], extra: { PAUSA: '1' } })
+  const f = ejemplo('Analizar, redactar y revisar un texto')
+  await json('/api/codigo', { flujo: f })
+  const senal = new AbortController()
+  await assert.rejects(correr(f, true, { senal, cuando: (s) => s.tipo === 'nodo' && s.id === 'redactar' && s.estado === 'empieza' }), /abort/i)
+  await new Promise((r) => setTimeout(r, 1500))
+  const avance = await json('/api/avance', { flujo: f })
+  assert.equal(avance.dato.hay, true, JSON.stringify(avance.dato))
+  assert.ok(avance.dato.hechos.includes('analizar'), JSON.stringify(avance.dato))
+  const r = await pedir('/api/ejecutar', { flujo: f, continuar: true })
+  assert.equal(r.status, 200, await (r.status === 200 ? '' : r.text()))
+  const sucesos: Suceso[] = []
+  let resto = ''
+  for await (const trozo of r.body!.pipeThrough(new TextDecoderStream())) {
+    const lineas = (resto + trozo).split('\n')
+    resto = lineas.pop()!
+    for (const l of lineas) if (l) sucesos.push(JSON.parse(l) as Suceso)
+  }
+  assert.deepEqual(sucesos.flatMap((s) => (s.tipo === 'nodo' && s.estado === 'empieza' ? [s.id] : [])), ['redactar', 'revisar', 'fin'])
+  assert.equal(fin(sucesos)[0]!.texto, 'Borrador.')
+  assert.equal((await json('/api/avance', { flujo: f })).dato.hay, false)
+})
 
 test('al detener, el programa termina', { timeout: 120_000 }, async (t) => {
   const { json, correr, registro } = await abrir(t, { extra: { COLGADO: '1' } })
@@ -171,7 +195,7 @@ test('las líneas y los nodos siguen el recorrido, también con varias tareas a 
 })
 
 test('el modelo se elige para todos o para uno', () => {
-  const f = usarEnTodos(originales.EJEMPLOS.find((e) => e.titulo.startsWith('Ver una idea'))!.crear(), 'modeloClaude', 'haiku')
+  const f = usarEnTodos(usarProveedor(originales.EJEMPLOS.find((e) => e.titulo.startsWith('Ver una idea'))!.crear(), 'claude-code'), 'modeloClaude', 'haiku')
   assert.equal(modeloComun(f).modeloClaude, 'haiku')
   assert.equal(nodoNuevo(f, 'modelo', { x: 0, y: 900 }).config.modeloClaude, 'haiku', 'los nodos nuevos usan el de todos')
   const g = ponerCampo(f, 'riesgos', 'modeloClaude', 'opus')
@@ -179,7 +203,8 @@ test('el modelo se elige para todos o para uno', () => {
   const codigo = crearProyecto(g)['src/grafo.ts']!
   assert.match(codigo, /new ChatClaudeCode\("opus"\)/)
   assert.match(codigo, /new ChatClaudeCode\("haiku"\)/)
-  assert.match(crearProyecto(originales.EJEMPLOS[0]!.crear())['src/grafo.ts']!, /new ChatClaudeCode\(\)/)
+  assert.match(crearProyecto(usarProveedor(originales.EJEMPLOS[0]!.crear(), 'claude-code'))['src/grafo.ts']!, /new ChatClaudeCode\(\)/)
+  assert.match(crearProyecto(originales.EJEMPLOS[0]!.crear())['src/grafo.ts']!, /new ChatCursor\("grok-4\.7-high"\)/)
   const nuevo = nodoNuevo(abrirEditor(originales.EJEMPLOS[0]!.crear(), false).flujo, 'modelo', { x: 0, y: 900 })
   assert.equal(heredarModelo(f, { ...f, nodos: [...f.nodos, nuevo] }).nodos.at(-1)!.config.modeloClaude, 'haiku')
 })

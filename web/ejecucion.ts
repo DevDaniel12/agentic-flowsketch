@@ -3,8 +3,14 @@ import { useEffect, useReducer, useRef } from 'react'
 import type { Suceso } from '../server/ejecutar.ts'
 import type { Flujo } from '../shared/flujo.ts'
 import type { Entrega } from '../shared/salida.ts'
-import { crearCodigo, ejecutarFlujo, mensajeDe, responderEjecucion, type Codigo } from './api.ts'
+import { leerOrigen, separarOrigenes } from '../shared/origenes.ts'
+import { borrarAvance, crearCodigo, ejecutarFlujo, mensajeDe, pedirAvance, responderEjecucion, type Avance, type Codigo } from './api.ts'
 import { idConexion } from './estado.ts'
+
+const pideDocumentos = (f: Flujo) => f.nodos.some((n) => n.tipo === 'documentos' && separarOrigenes(String(n.config.origen)).some((o) => {
+  const r = leerOrigen(o)
+  return typeof r !== 'string' && r.tipo === 'carpeta' && !r.absoluta
+}))
 
 export type EstadoNodo = 'trabaja' | 'espera' | 'falla' | 'hecho'
 export type Marcha = {
@@ -25,6 +31,8 @@ export type Ejecucion = {
   aprobaciones: Aprobacion[]
   avisos: string[]
   entregas: Entrega[]
+  /** Si hay una ejecución a medias, se puede seguir desde aquí. */
+  reanudar?: { entrada: string; hechos: string[] }
   google?: string
   error?: { mensaje: string; google?: boolean; alPreparar?: boolean }
 }
@@ -49,26 +57,28 @@ export function avanzar(m: Marcha, s: Extract<Suceso, { tipo: 'nodo' }>): Marcha
   }
 }
 
-type Paso = Suceso | { tipo: 'preparar' } | { tipo: 'preparado'; codigo: Codigo; flujo: Flujo } | { tipo: 'correr' } | { tipo: 'respondida'; id: string } | { tipo: 'usarComoEsta'; flujo: Flujo } | { tipo: 'falloAlPreparar'; mensaje: string } | { tipo: 'cerrar' } | { tipo: 'detenida' }
+type Paso = Suceso | { tipo: 'preparar' } | { tipo: 'preparado'; codigo: Codigo; flujo: Flujo } | { tipo: 'pedir'; flujo: Flujo } | { tipo: 'correr'; entrada: string } | { tipo: 'respondida'; id: string } | { tipo: 'usarComoEsta'; flujo: Flujo } | { tipo: 'falloAlPreparar'; mensaje: string } | { tipo: 'cerrar' } | { tipo: 'detenida' } | { tipo: 'ofrecer'; flujo: Flujo; avance: Extract<Avance, { hay: true }> }
 
 function seguir(e: Ejecucion | undefined, p: Paso): Ejecucion | undefined {
   if (p.tipo === 'cerrar') return undefined
-  if (p.tipo === 'preparar') return NUEVA
+  if (p.tipo === 'preparar') return { ...NUEVA, flujo: e?.flujo }
+  if (p.tipo === 'pedir') return { ...NUEVA, fase: 'pregunta', flujo: p.flujo }
+  if (p.tipo === 'ofrecer') return { ...NUEVA, fase: 'pregunta', flujo: p.flujo, reanudar: { entrada: p.avance.entrada, hechos: p.avance.hechos } }
   if (!e) return e
   switch (p.tipo) {
     case 'preparado': return 'cambiados' in p.codigo ? { ...e, fase: 'cambiados', cambiados: p.codigo.cambiados } : { ...e, fase: 'pregunta', proyecto: p.codigo, flujo: p.flujo }
     case 'usarComoEsta': return { ...e, fase: 'pregunta', flujo: p.flujo }
     case 'falloAlPreparar': return { ...e, fase: 'error', error: { mensaje: p.mensaje, alPreparar: true } }
-    case 'correr': return { ...NUEVA, proyecto: e.proyecto, flujo: e.flujo, fase: 'marcha' }
-    case 'detenida': return { ...e, fase: 'pregunta', marcha: QUIETA, aprobaciones: [], google: undefined }
+    case 'correr': return { ...NUEVA, proyecto: e.proyecto, flujo: e.flujo, fase: 'marcha', reanudar: { entrada: p.entrada, hechos: [] } }
+    case 'detenida': return { ...e, fase: 'error', error: { mensaje: 'Lo detuviste.' }, marcha: QUIETA, aprobaciones: [], google: undefined, reanudar: { entrada: e.reanudar?.entrada ?? '', hechos: Object.entries(e.marcha.nodos).filter(([, n]) => n === 'hecho').map(([id]) => id) } }
     case 'abierta': return { ...e, google: undefined }
     case 'nodo': return { ...e, marcha: avanzar(e.marcha, p) }
     case 'aprobar': return { ...e, aprobaciones: [...e.aprobaciones, { id: p.id, titulo: p.titulo, detalle: p.detalle }] }
     case 'respondida': return { ...e, aprobaciones: e.aprobaciones.filter((a) => a.id !== p.id) }
     case 'aviso': return { ...e, avisos: [...e.avisos, p.texto].slice(-200) }
     case 'google': return { ...e, google: p.url }
-    case 'fin': return { ...e, fase: 'lista', entregas: p.entregas, aprobaciones: [] }
-    case 'error': return { ...e, fase: 'error', error: p, aprobaciones: [], google: undefined, marcha: { ...e.marcha, lineas: Object.fromEntries(Object.keys(e.marcha.lineas).map((l) => [l, 'hecha' as const])), nodos: Object.fromEntries(Object.entries(e.marcha.nodos).map(([id, n]) => [id, n === 'trabaja' || n === 'espera' ? 'falla' : n])) } }
+    case 'fin': return { ...e, fase: 'lista', entregas: p.entregas, aprobaciones: [], reanudar: undefined }
+    case 'error': return { ...e, fase: 'error', error: p, aprobaciones: [], google: undefined, reanudar: { entrada: e.reanudar?.entrada ?? '', hechos: Object.entries(e.marcha.nodos).filter(([, n]) => n === 'hecho').map(([id]) => id) }, marcha: { ...e.marcha, lineas: Object.fromEntries(Object.keys(e.marcha.lineas).map((l) => [l, 'hecha' as const])), nodos: Object.fromEntries(Object.entries(e.marcha.nodos).map(([id, n]) => [id, n === 'trabaja' || n === 'espera' ? 'falla' : n])) } }
   }
 }
 
@@ -103,11 +113,29 @@ export function useEjecucion(actual: () => Promise<Flujo>) {
       return false
     }
   }
-  const correr = async (entrada: string, reconectar = false) => {
+  const correr = async (entrada: string, reconectar = false, continuar = false) => {
     // Si el dibujo cambió desde que se preparó, primero se vuelve a crear.
-    if (await actual().catch(() => undefined) !== preparado.current && !await preparar()) return
+    let listo: Flujo | undefined
+    try { listo = await actual() } catch (e) {
+      dar({ tipo: 'falloAlPreparar', mensaje: mensajeDe(e) })
+      return
+    }
+    let preparadoAhora = listo === preparado.current
+    if (!preparadoAhora && !await preparar()) return
+    // Si se editó mientras se creaba el código, se vuelve a crear con lo que se ve.
+    try { listo = await actual() } catch (e) {
+      dar({ tipo: 'falloAlPreparar', mensaje: mensajeDe(e) })
+      return
+    }
+    if (listo !== preparado.current) {
+      if (!await preparar()) return
+      preparadoAhora = false
+    }
+    if (!preparado.current) return
+    // Las carpetas del proyecto se llenan después de crear el código y antes de correr.
+    if (!continuar && !preparadoAhora && pideDocumentos(preparado.current)) return
     const senal = nuevo()
-    dar({ tipo: 'correr' })
+    dar({ tipo: 'correr', entrada })
     const cola: Suceso[] = []
     let acabo = false
     let avisar = () => {}
@@ -131,7 +159,7 @@ export function useEjecucion(actual: () => Promise<Flujo>) {
     }
     const viendo = mostrar()
     try {
-      await ejecutarFlujo(preparado.current!, entrada, reconectar, senal, (s) => { cola.push(s); avisar() })
+      await ejecutarFlujo(preparado.current!, entrada, reconectar, senal, (s) => { cola.push(s); avisar() }, continuar)
     } catch (e) {
       if (!senal.aborted) cola.push({ tipo: 'error', mensaje: mensajeDe(e) })
     }
@@ -141,6 +169,13 @@ export function useEjecucion(actual: () => Promise<Flujo>) {
   }
   return {
     ejecucion, preparar, correr,
+    pedir: (flujo: Flujo) => { corte.current?.abort(); preparado.current = undefined; dar({ tipo: 'pedir', flujo }) },
+    ofrecer: async (flujo: Flujo) => {
+      const avance = await pedirAvance(flujo).catch(() => ({ hay: false as const }))
+      if (avance.hay) dar({ tipo: 'ofrecer', flujo, avance })
+      return avance.hay
+    },
+    olvidar: async (flujo: Flujo) => { await borrarAvance(flujo).catch(() => {}); dar({ tipo: 'pedir', flujo }) },
     usarComoEsta: async () => { preparado.current = await actual(); dar({ tipo: 'usarComoEsta', flujo: preparado.current }) },
     detener: () => { corte.current?.abort(); dar({ tipo: 'detenida' }) },
     cerrar: () => { corte.current?.abort(); dar({ tipo: 'cerrar' }) },

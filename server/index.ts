@@ -4,14 +4,26 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import Anthropic from '@anthropic-ai/sdk'
-import { Aviso, leerFlujo, nombreArchivo, renovarNombres, revisarFlujo, type Flujo } from '../shared/flujo.ts'
+import { Aviso, leerFlujo, nombreArchivo, renovarNombres, revisarFlujo, usaIA, type Flujo } from '../shared/flujo.ts'
 import { crearProyecto, RAIZ } from './codigo.ts'
 import { dibujar, elegirIA, programar, type IA } from './ia.ts'
-import { ejecutarProyecto, guardarDocumento, listarDocumentos, responder as responderEjecucion, type Programa, type Suceso } from './ejecutar.ts'
+import { borrarAvance, ejecutarProyecto, guardarDocumento, leerAvance, listarDocumentos, responder as responderEjecucion, type Programa, type Suceso } from './ejecutar.ts'
 import { buscarCambios, comprobar, escribirEntero, guardarProyecto, sinEnlaces } from './proyecto.ts'
+import { carpetaUsable, elegirCarpeta } from './carpeta.ts'
+import { leerAgente } from '../shared/agente.ts'
 
 /** `instrucciones` permite que la IA adapte el código de un nodo. Apagado: la revisión de ese código todavía deja pasar órdenes ajenas. */
-type Opciones = { ia?: IA; datos?: string; dist?: string; instrucciones?: boolean; programa?: Programa; estaticos?: (p: IncomingMessage, r: ServerResponse) => void }
+type Opciones = { ia?: IA; iaVisible?: string | null; datos?: string; dist?: string; instrucciones?: boolean; programa?: Programa; estaticos?: (p: IncomingMessage, r: ServerResponse) => void }
+
+function eleccionDelFlujo(f: Flujo): { proveedor?: string; modelo?: string } {
+  const nodos = f.nodos.filter(usaIA)
+  if (!nodos.length) return {}
+  const proveedor = String(nodos[0]!.config.proveedor)
+  if (!nodos.every((n) => n.config.proveedor === proveedor)) return {}
+  const clave = proveedor === 'cursor' ? 'modeloCursor' : proveedor === 'antigravity' ? 'modeloAgy' : proveedor === 'claude-code' ? 'modeloClaude' : 'modelo'
+  const modelo = String(nodos[0]!.config[clave] ?? '')
+  return nodos.every((n) => String(n.config[clave] ?? '') === modelo) ? { proveedor, modelo } : { proveedor }
+}
 
 async function leerCuerpo(p: IncomingMessage, maximo = 2_000_000): Promise<Record<string, unknown>> {
   const partes: Buffer[] = []
@@ -82,16 +94,18 @@ async function servirDist(base: string, p: IncomingMessage, r: ServerResponse): 
   r.end(datos)
 }
 
-export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist'), instrucciones = false, programa, estaticos = (p, r) => void servirDist(dist, p, r).catch((e) => falloAlServir(e, r)) }: Opciones = {}) {
+export function crearServidor({ ia, iaVisible, datos = RAIZ, dist = path.join(RAIZ, 'dist'), instrucciones = false, programa, estaticos = (p, r) => void servirDist(dist, p, r).catch((e) => falloAlServir(e, r)) }: Opciones = {}) {
   const flujos = path.resolve(datos, 'flujos')
   const proyectos = path.resolve(datos, 'proyectos')
-  const conIA = (): IA => {
-    if (!ia) throw new Aviso('No hay ninguna IA conectada. Define ANTHROPIC_API_KEY o instala Claude Code, y reinicia FlowSketch.')
-    return ia
+  const conIA = (eleccion: { proveedor?: string; modelo?: string } = {}): IA => {
+    if (ia) return ia
+    const elegida = elegirIA(eleccion)
+    if (!elegida) throw new Aviso('No hay ninguna IA conectada. Instala Cursor o Antigravity, define ANTHROPIC_API_KEY o instala Claude Code, y reinicia FlowSketch.')
+    return elegida
   }
 
   async function api(p: IncomingMessage, r: ServerResponse, ruta: string, senal: AbortSignal): Promise<unknown> {
-    if (p.method === 'GET' && ruta === '/api/estado') return { ia: ia?.nombre ?? null }
+    if (p.method === 'GET' && ruta === '/api/estado') return { ia: ia?.nombre ?? iaVisible ?? null }
     if (p.method === 'GET' && ruta === '/api/flujos') {
       const archivos = (await readdir(flujos).catch(siNoExiste((): string[] => []))).filter((a) => /^[a-z0-9-]+\.json$/.test(a))
       return Promise.all(archivos.map(async (a) => ({ archivo: a.slice(0, -5), nombre: await leerGuardado(path.join(flujos, a)).then((f) => f.nombre).catch((error: unknown) => {
@@ -104,15 +118,46 @@ export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist')
     const resultado = ruta.match(/^\/api\/resultados\/([a-z0-9-]+)\/(r-[a-z0-9-]+\.[a-z0-9]{1,5})$/)
     if (p.method === 'GET' && resultado) {
       const [, proyecto, nombre] = resultado as unknown as [string, string, string]
-      await sinEnlaces(path.join(proyectos, proyecto), `resultados/${nombre}`)
-      const datos = await readFile(path.join(proyectos, proyecto, 'resultados', nombre)).catch(siNoExiste(() => null))
+      const base = path.join(proyectos, proyecto)
+      await sinEnlaces(base, `resultados/${nombre}`)
+      const datos = await readFile(path.join(base, 'resultados', nombre)).catch(siNoExiste(() => null))
       if (!datos) return undefined
       // Siempre se descarga: un resultado con HTML no debe abrirse como si fuera parte de FlowSketch.
       r.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${nombre.slice(2)}"`, 'Cache-Control': 'no-store' }).end(datos)
       return RESPONDIDO
     }
+    const resultadoEn = ruta.match(/^\/api\/resultados-en$/)
+    if (p.method === 'GET' && resultadoEn) {
+      const url = new URL(p.url ?? '', 'http://127.0.0.1')
+      const carpeta = await carpetaUsable(url.searchParams.get('carpeta'))
+      const nombre = url.searchParams.get('archivo') ?? ''
+      if (!/^r-[a-z0-9-]+\.[a-z0-9]{1,5}$/.test(nombre)) return undefined
+      await sinEnlaces(carpeta, `resultados/${nombre}`)
+      const datos = await readFile(path.join(carpeta, 'resultados', nombre)).catch(siNoExiste(() => null))
+      if (!datos) return undefined
+      r.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${nombre.slice(2)}"`, 'Cache-Control': 'no-store' }).end(datos)
+      return RESPONDIDO
+    }
     if (p.method !== 'POST') return undefined
-    const cuerpo = await leerCuerpo(p, ruta === '/api/documentos' ? 36_000_000 : undefined)
+    const cuerpo = await leerCuerpo(p, ruta === '/api/documentos' ? Number.POSITIVE_INFINITY : undefined)
+    if (ruta === '/api/carpeta') {
+      const elegida = typeof cuerpo.ruta === 'string' && cuerpo.ruta.trim() ? await carpetaUsable(cuerpo.ruta, { crear: cuerpo.crear === true }) : await elegirCarpeta(typeof cuerpo.titulo === 'string' ? cuerpo.titulo.slice(0, 80) : 'Elige una carpeta')
+      return { carpeta: elegida }
+    }
+    if (ruta === '/api/abrir-carpeta') {
+      const elegida = cuerpo.carpeta ?? (await elegirCarpeta('Abre la carpeta del flujo'))
+      if (!elegida) return { carpeta: null }
+      const carpeta = await carpetaUsable(elegida)
+      const archivo = path.join(carpeta, 'flujo.json')
+      const flujo = renovarNombres(leerFlujo(JSON.parse(await readFile(archivo, 'utf8').catch(() => { throw new Aviso('En esa carpeta no hay un flujo de FlowSketch.') }))))
+      return { ...flujo, carpeta }
+    }
+    if (ruta === '/api/agente') {
+      const elegida = cuerpo.carpeta ?? (await elegirCarpeta('Elige la carpeta del agente'))
+      if (!elegida) return { carpeta: null }
+      const carpeta = await carpetaUsable(elegida)
+      return { carpeta, texto: await leerAgente(carpeta) }
+    }
     if (ruta === '/api/responder') {
       responderEjecucion(cuerpo.ejecucion, cuerpo.id, cuerpo.aprobado)
       return {}
@@ -122,6 +167,11 @@ export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist')
     if (ruta === '/api/flujos') {
       const nombre = nombreArchivo(flujo.nombre)
       if (!nombre) throw new Aviso('Ponle un nombre al flujo.')
+      if (flujo.carpeta) {
+        const carpeta = await carpetaUsable(flujo.carpeta, { crear: true })
+        await escribirEntero(path.join(carpeta, 'flujo.json'), `${JSON.stringify({ ...flujo, carpeta }, null, 2)}\n`)
+        return { archivo: nombre, carpeta }
+      }
       const destino = path.join(flujos, `${nombre}.json`)
       if (existsSync(destino) && (await leerGuardado(destino)).id !== flujo.id) throw new Aviso('Otro flujo guardado ya usa ese nombre. Cambia el nombre de este.')
       await mkdir(flujos, { recursive: true })
@@ -129,9 +179,11 @@ export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist')
       return { archivo: nombre }
     }
     if (ruta === '/api/documentos') return cuerpo.nombre === undefined ? listarDocumentos(flujo, proyectos) : guardarDocumento(flujo, proyectos, { carpeta: cuerpo.carpeta, nombre: cuerpo.nombre, datos: cuerpo.datos })
+    if (ruta === '/api/avance') return leerAvance(flujo, proyectos)
+    if (ruta === '/api/avance-borrar') { await borrarAvance(flujo, proyectos); return {} }
     if (ruta === '/api/ejecutar') {
       const { entrada } = cuerpo
-      if (typeof entrada !== 'string' || !entrada.trim()) throw new Aviso('Escribe algo para empezar.')
+      if (cuerpo.continuar !== true && (typeof entrada !== 'string' || !entrada.trim())) throw new Aviso('Escribe algo para empezar.')
       // Una línea de JSON por suceso. Hasta el primero, un fallo se responde como en el resto de la API.
       const emitir = (s: Suceso) => {
         if (r.destroyed) return
@@ -139,7 +191,7 @@ export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist')
         r.write(`${JSON.stringify(s)}\n`)
       }
       try {
-        await ejecutarProyecto(flujo, proyectos, { entrada: entrada.slice(0, 200_000), reconectar: cuerpo.reconectar === true }, emitir, senal, programa)
+        await ejecutarProyecto(flujo, proyectos, { entrada: typeof entrada === 'string' ? entrada.slice(0, 200_000) : '', reconectar: cuerpo.reconectar === true, continuar: cuerpo.continuar === true }, emitir, senal, programa)
       } catch (error) {
         if (!r.headersSent || senal.aborted) throw error
         if (!(error instanceof Aviso)) console.error(error)
@@ -150,7 +202,11 @@ export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist')
     }
     if (ruta === '/api/dibujar') {
       if (typeof cuerpo.peticion !== 'string' || !cuerpo.peticion.trim()) throw new Aviso('Escribe qué quieres que haga el flujo.')
-      return dibujar(conIA(), flujo, cuerpo.peticion.slice(0, 10_000), senal)
+      const eleccion = flujo.nodos.some(usaIA) ? eleccionDelFlujo(flujo) : {
+        proveedor: typeof cuerpo.proveedor === 'string' ? cuerpo.proveedor : undefined,
+        modelo: typeof cuerpo.modelo === 'string' ? cuerpo.modelo : undefined,
+      }
+      return dibujar(conIA(eleccion), flujo, cuerpo.peticion.slice(0, 10_000), senal)
     }
     if (ruta === '/api/codigo') {
       const problemas = revisarFlujo(flujo)
@@ -165,13 +221,14 @@ export function crearServidor({ ia, datos = RAIZ, dist = path.join(RAIZ, 'dist')
         if (cambiados.length) return { cambiados }
       }
       if (conNotas) {
-        const r = await programar(conIA(), flujo, (propias) => comprobar(crearProyecto(flujo, propias)), senal)
+        const r = await programar(conIA(eleccionDelFlujo(flujo)), flujo, (propias) => comprobar(crearProyecto(flujo, propias)), senal)
         archivos = crearProyecto(flujo, r.propias)
         resumen = r.resumen
       } else {
         const errores = await comprobar(archivos)
         if (errores) throw new Error(`El código creado tiene errores:\n${errores}`)
       }
+      if (flujo.carpeta) await escribirEntero(path.join(await carpetaUsable(flujo.carpeta, { crear: true }), 'flujo.json'), `${JSON.stringify(flujo, null, 2)}\n`)
       return { ...(await guardarProyecto(flujo, archivos, cuerpo.confirmar === true, proyectos, senal)), resumen, codigo: archivos['src/grafo.ts'] }
     }
     return undefined
@@ -219,11 +276,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     await build({ root: path.join(RAIZ, 'web'), configFile: path.join(RAIZ, 'vite.config.ts'), logLevel: 'warn' })
   }
   const puerto = Number(process.env.PORT ?? 5180)
-  const ia = elegirIA()
-  const servidor = crearServidor({ ia, estaticos })
+  // Sin `ia` fija: Crear y Dibujar usan el modelo elegido en el flujo.
+  const visible = elegirIA()
+  const servidor = crearServidor({ iaVisible: visible?.nombre ?? null, estaticos })
   servidor.on('error', (e: NodeJS.ErrnoException) => {
     console.error(e.code === 'EADDRINUSE' ? `El puerto ${puerto} está ocupado. Usa otro con la variable PORT.` : e)
     process.exit(1)
   })
-  servidor.listen(puerto, '127.0.0.1', () => console.log(`FlowSketch está en http://localhost:${puerto}\nIA: ${ia?.nombre ?? 'sin conectar'}`))
+  servidor.listen(puerto, '127.0.0.1', () => console.log(`FlowSketch está en http://localhost:${puerto}\nIA: ${visible?.nombre ?? 'sin conectar'}`))
 }

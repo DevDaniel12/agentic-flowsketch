@@ -83,30 +83,70 @@ async function abrirFiltro(): Promise<{ puerto: number; cerrar: () => void }> {
 
 // ── Navegador ──
 
-let alCerrar: (() => unknown)[] = []
-let abierto: Promise<StructuredToolInterface[]> | undefined
-/** Lo que se mostró en cada aprobación pendiente. Al aprobar, la herramienta se ejecuta otra vez desde el principio y lo compara. */
-const pendientes = new Map<string, Elemento>()
+type Sesion = {
+  alCerrar: (() => unknown)[]
+  abierto?: Promise<StructuredToolInterface[]>
+  /** Lo que se mostró en cada aprobación pendiente. Al aprobar, la herramienta se ejecuta otra vez desde el principio y lo compara. */
+  pendientes: Map<string, Elemento>
+  turno: Promise<unknown>
+  libre: boolean
+}
+const nuevaSesion = (): Sesion => ({ alCerrar: [], pendientes: new Map(), turno: Promise.resolve(), libre: true })
+let sesiones: Sesion[] = []
+const esperando: (() => void)[] = []
+const duenos = new WeakMap<StructuredToolInterface[], Sesion>()
 
-export async function cerrarNavegador(): Promise<void> {
-  const pasos = alCerrar.reverse()
-  alCerrar = []
-  abierto = undefined
-  pendientes.clear()
+async function cerrarSesion(s: Sesion): Promise<void> {
+  const pasos = s.alCerrar.reverse()
+  s.alCerrar = []
+  s.abierto = undefined
+  s.pendientes.clear()
   const fallos = []
   for (const paso of pasos) try { await paso() } catch (error) { fallos.push(error) }
   if (fallos.length) throw fallos[0]
 }
 
-async function abrirNavegador(): Promise<StructuredToolInterface[]> {
+export async function cerrarNavegador(): Promise<void> {
+  const todas = sesiones
+  sesiones = []
+  esperando.splice(0).forEach((listo) => listo())
+  const fallos = []
+  for (const s of todas) try { await cerrarSesion(s) } catch (error) { fallos.push(error) }
+  if (fallos.length) throw fallos[0]
+}
+
+/** Devuelve el navegador al grupo. Con uno solo el siguiente nodo sigue en la misma página. */
+export function soltarNavegador(herramientas: StructuredToolInterface[]): void {
+  const s = duenos.get(herramientas)
+  if (!s) return
+  s.libre = true
+  esperando.splice(0).forEach((listo) => listo())
+}
+
+async function tomarSesion(cantidad: number): Promise<Sesion> {
+  const n = Math.min(10, Math.max(1, Math.floor(cantidad) || 1))
+  while (sesiones.length < n) sesiones.push(nuevaSesion())
+  // Con un solo navegador las pruebas y los nodos seguidos reutilizan la misma página.
+  if (sesiones.length === 1) {
+    sesiones[0]!.libre = false
+    return sesiones[0]!
+  }
+  for (;;) {
+    const libre = sesiones.find((s) => s.libre)
+    if (libre) { libre.libre = false; return libre }
+    await new Promise<void>((listo) => esperando.push(listo))
+  }
+}
+
+async function abrirNavegador(s: Sesion): Promise<StructuredToolInterface[]> {
   const filtro = await abrirFiltro()
-  alCerrar.push(filtro.cerrar)
+  s.alCerrar.push(filtro.cerrar)
   // Aquí van las descargas y registros del navegador. Se borra al terminar.
   const carpeta = mkdtempSync(path.join(os.tmpdir(), 'flujo-web-'))
   // Ctrl+C puede terminar el programa mientras el navegador se abre.
   const alSalir = () => { try { rmSync(carpeta, { recursive: true, force: true }) } catch { /* El navegador aún la usa. */ } }
   process.once('exit', alSalir)
-  alCerrar.push(async () => { await rm(carpeta, { recursive: true, force: true, maxRetries: 5 }); process.off('exit', alSalir) })
+  s.alCerrar.push(async () => { await rm(carpeta, { recursive: true, force: true, maxRetries: 5 }); process.off('exit', alSalir) })
   const nuevo = new MCPAdapter({
     servers: {
       web: {
@@ -116,7 +156,7 @@ async function abrirNavegador(): Promise<StructuredToolInterface[]> {
       },
     },
   })
-  alCerrar.push(() => nuevo.close())
+  s.alCerrar.push(() => nuevo.close())
   const todas = await nuevo.listTools()
   // Lista cerrada: el servidor ofrece más acciones, como ejecutar código o subir archivos, y aquí no se usan.
   for (const nombre of ['browser_navigate', 'browser_snapshot', 'browser_handle_dialog', 'browser_click', 'browser_type']) {
@@ -191,20 +231,20 @@ const aTexto = (salida: unknown): string => {
 const esError = (texto: string) => texto.startsWith('### Error')
 
 // Las acciones van de una en una: dos llamadas a la vez comparten la misma página.
-let turno: Promise<unknown> = Promise.resolve()
-function enTurno<T>(accion: () => Promise<T>): Promise<T> {
-  const resultado = turno.then(() => accion())
-  turno = resultado.catch(() => {})
+function enTurno<T>(s: Sesion, accion: () => Promise<T>): Promise<T> {
+  const resultado = s.turno.then(() => accion())
+  s.turno = resultado.catch(() => {})
   return resultado
 }
 
-export async function navegador(permiso: 'leer' | 'todo'): Promise<StructuredToolInterface[]> {
+export async function navegador(permiso: 'leer' | 'todo', cantidad = 1): Promise<StructuredToolInterface[]> {
+  const s = await tomarSesion(cantidad)
   // Si una página lo dejó inservible se cerró, y aquí se abre otro.
   const abrir = async () => {
     try {
-      return await (abierto ??= abrirNavegador())
+      return await (s.abierto ??= abrirNavegador(s))
     } catch (error) {
-      await cerrarNavegador().catch(() => {})
+      await cerrarSesion(s).catch(() => {})
       throw error
     }
   }
@@ -220,7 +260,7 @@ export async function navegador(permiso: 'leer' | 'todo'): Promise<StructuredToo
     }
   }
   /** Cierra el navegador: una página puede negarse a que se abra otra encima. */
-  const salir = () => cerrarNavegador().catch(() => {})
+  const salir = () => cerrarSesion(s).catch(() => {})
 
   /** La página actual, o un mensaje si no se puede entregar. Revisa la dirección cada vez, porque la página puede haber cambiado sola. */
   const leerPagina = async (): Promise<Pagina & { aviso: string } | string> => {
@@ -272,15 +312,15 @@ export async function navegador(permiso: 'leer' | 'todo'): Promise<StructuredToo
       const p = await leerPagina()
       return typeof p === 'string' ? p : buscarElemento(p, ref) ?? 'No se pudo identificar ese elemento en la página. No se hizo nada. Lee la página otra vez y usa una referencia que aparezca en ella.'
     }
-    let mostrado = pendientes.get(llamada)
+    let mostrado = s.pendientes.get(llamada)
     if (!mostrado) {
       const hallado = await buscar()
       if (typeof hallado === 'string') return hallado
       mostrado = hallado
-      pendientes.set(llamada, mostrado)
+      s.pendientes.set(llamada, mostrado)
     }
     const aprobado = pedirAprobacion(titulo, [mostrado.detalle, ...extra].join('\n'))
-    pendientes.delete(llamada)
+    s.pendientes.delete(llamada)
     if (!aprobado) return RECHAZADO
     const actual = await buscar()
     if (typeof actual === 'string') return actual
@@ -290,21 +330,23 @@ export async function navegador(permiso: 'leer' | 'todo'): Promise<StructuredToo
 
   const ref = z.string().regex(/^(f\d+)?e\d+$/).describe('Referencia del elemento en la última lectura de la página, por ejemplo e12')
   const lectura = [
-    tool(({ url }) => enTurno(async () => ((await direccionPermitida(url)) ? actuar('browser_navigate', { url }) : NO_PERMITIDA)), {
+    tool(({ url }) => enTurno(s, async () => ((await direccionPermitida(url)) ? actuar('browser_navigate', { url }) : NO_PERMITIDA)), {
       name: 'browser_navigate', description: 'Abre una página web pública y devuelve su contenido.', schema: z.object({ url: z.string().describe('Dirección completa, con http o https') }),
     }),
-    tool(() => enTurno(() => entregar()), { name: 'browser_snapshot', description: 'Lee la página abierta.', schema: z.object({}) }),
+    tool(() => enTurno(s, () => entregar()), { name: 'browser_snapshot', description: 'Lee la página abierta.', schema: z.object({}) }),
   ]
   const acciones = [
-    tool(({ target }, config) => enTurno(() => conAprobacion(config.toolCall?.id, 'Pulsar en una página', target, [], () => actuar('browser_click', { target }))), {
+    tool(({ target }, config) => enTurno(s, () => conAprobacion(config.toolCall?.id, 'Pulsar en una página', target, [], () => actuar('browser_click', { target }))), {
       name: 'browser_click', description: 'Pulsa un elemento de la página abierta. Pide aprobación a la persona.', schema: z.object({ target: ref }),
     }),
-    tool(({ target, text, submit }, config) => enTurno(() => conAprobacion(config.toolCall?.id, 'Escribir en una página', target,
+    tool(({ target, text, submit }, config) => enTurno(s, () => conAprobacion(config.toolCall?.id, 'Escribir en una página', target,
       [`Texto que se escribe: ${enLinea(JSON.stringify(text), Infinity)}`, ...(submit ? ['Después se pulsa Intro, que puede enviar el formulario.'] : [])],
       () => actuar('browser_type', { target, text, submit: submit === true }))), {
       name: 'browser_type', description: 'Escribe en un campo de la página abierta y reemplaza lo que tenga. Pide aprobación a la persona.',
       schema: z.object({ target: ref, text: z.string(), submit: z.boolean().optional().describe('Pulsar Intro al terminar') }),
     }),
   ]
-  return [...lectura, ...(permiso === 'todo' ? acciones : [])] as unknown as StructuredToolInterface[]
+  const herramientas = [...lectura, ...(permiso === 'todo' ? acciones : [])] as unknown as StructuredToolInterface[]
+  duenos.set(herramientas, s)
+  return herramientas
 }

@@ -10,6 +10,8 @@ const VERSIONES = JSON.parse(readFileSync(path.join(RAIZ, 'package.json'), 'utf8
 
 export const PROVEEDORES = {
   'claude-code': { clase: 'ChatClaudeCode', paquete: '', clave: '' },
+  cursor: { clase: 'ChatCursor', paquete: '', clave: '' },
+  antigravity: { clase: 'ChatAntigravity', paquete: '', clave: '' },
   anthropic: { clase: 'ChatAnthropic', paquete: '@langchain/anthropic', clave: 'ANTHROPIC_API_KEY' },
   openai: { clase: 'ChatOpenAI', paquete: '@langchain/openai', clave: 'OPENAI_API_KEY' },
   google: { clase: 'ChatGoogleGenerativeAI', paquete: '@langchain/google-genai', clave: 'GOOGLE_API_KEY' },
@@ -24,9 +26,13 @@ const origenesDe = (n: Nodo) => (n.tipo === 'documentos' ? separarOrigenes(Strin
 export const literal = (t: string) => `\`${t.replace(/[`\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')}\``
 
 function modelo(n: Nodo): string {
-  const { clase, paquete } = PROVEEDORES[n.config.proveedor as Proveedor]
-  if (!paquete) return `new ${clase}(${n.config.modeloClaude === 'cuenta' ? '' : JSON.stringify(n.config.modeloClaude)})`
-  return `new ${clase}({ model: ${JSON.stringify(n.config.modelo)}${n.config.proveedor === 'anthropic' ? ', maxTokens: 16000' : ''} })`
+  const proveedor = n.config.proveedor as Proveedor
+  const { clase, paquete } = PROVEEDORES[proveedor]
+  if (proveedor === 'claude-code') return `new ${clase}(${n.config.modeloClaude === 'cuenta' ? '' : JSON.stringify(n.config.modeloClaude)})`
+  if (proveedor === 'cursor') return `new ${clase}(${JSON.stringify(n.config.modeloCursor)})`
+  if (proveedor === 'antigravity') return `new ${clase}(${JSON.stringify(n.config.modeloAgy)})`
+  if (!paquete) return `new ${clase}()`
+  return `new ${clase}({ model: ${JSON.stringify(n.config.modelo)}${proveedor === 'anthropic' ? ', maxTokens: 16000' : ''} })`
 }
 
 /** Los nodos a los que va una salida, siempre en el mismo orden. */
@@ -48,6 +54,9 @@ function pedidoDe(n: Nodo, f: Flujo): string {
   return !formato || formato === 'texto' || formatos.some((x) => x !== formato) ? '' : PEDIDOS[formato]
 }
 
+/** El grupo de navegadores es uno para todo el flujo: vale el máximo que pidió cualquier nodo web. */
+const cuantosNavegadores = (f: Flujo) => Math.min(10, Math.max(1, ...f.nodos.filter((n) => n.tipo === 'herramienta' && n.config.servicio === 'web').map((n) => Number(n.config.navegadores) || 1)))
+
 /** El código de un nodo. Cada nodo es una función que recibe el estado y devuelve lo que cambia. */
 export function funcionDe(n: Nodo, f: Flujo): string {
   const nodos = f.nodos.map((x) => ({ ...x, id: nombreFuncion(x.id) }))
@@ -59,12 +68,14 @@ export function funcionDe(n: Nodo, f: Flujo): string {
       case 'inicio': return `return contenido(${id}, estado.entrada)`
       case 'prompt': return `return contenido(${id}, ${plantilla('texto')})`
       case 'fin': return `return contenido(${id}, ${plantilla('resultado')})`
-      case 'modelo': return `return contenido(${id}, await preguntar(${modelo(n)}, ${plantilla('sistema', pedidoDe(n, f))}, ${plantilla('mensaje')}))`
+      case 'modelo': return `return contenido(${id}, await preguntar(${modelo(n)}, ${plantilla('sistema', pedidoDe(n, f))}, ${plantilla('mensaje')}${String(n.config.agente ?? '').trim() ? `, ${JSON.stringify(String(n.config.agente).trim())}` : ''}))`
       case 'documentos': return `return contenido(${id}, await buscarDocumentos(${JSON.stringify(origenesDe(n))}, ${plantilla('consulta')}, ${n.config.maximo}${usaDrive(origenesDe(n)) ? ', leerDrive' : ''}))`
       case 'aprobacion': return `return decision(${id}, pedirAprobacion(${JSON.stringify(n.nombre)}, ${plantilla('mensaje')}))`
       case 'herramienta': {
-        const herramientas = n.config.servicio === 'web' ? `await navegador(${JSON.stringify(n.config.permisoWeb)})` : `${n.config.servicio}(${JSON.stringify(n.config.permiso)})`
-        return `const herramientas = ${herramientas}\n  return contenido(${id}, await usarHerramientas(${modelo(n)}, herramientas, ${plantilla('instruccion', pedidoDe(n, f))}, config))`
+        const herramientas = n.config.servicio === 'web' ? `await navegador(${JSON.stringify(n.config.permisoWeb)}, ${cuantosNavegadores(f)})` : `${n.config.servicio}(${JSON.stringify(n.config.permiso)})`
+        return n.config.servicio === 'web'
+          ? `const herramientas = ${herramientas}\n  try {\n    return contenido(${id}, await usarHerramientas(${modelo(n)}, herramientas, ${plantilla('instruccion', pedidoDe(n, f))}, config))\n  } finally {\n    soltarNavegador(herramientas)\n  }`
+          : `const herramientas = ${herramientas}\n  return contenido(${id}, await usarHerramientas(${modelo(n)}, herramientas, ${plantilla('instruccion', pedidoDe(n, f))}, config))`
       }
       case 'unir': return `return contenido(${id}, ${plantilla('texto')})`
       case 'rutas': return `const rutas = ${JSON.stringify(separarRutas(String(n.config.rutas)))}\n  return eleccion(${id}, rutas, await elegir(${modelo(n)}, rutas, ${JSON.stringify(n.config.criterio)}, ${plantilla('texto')}))`
@@ -107,10 +118,12 @@ export function crearGrafo(f: Flujo, propias: Record<string, string> = {}): stri
   const importa = [
     ...(proveedores.has('anthropic') ? [`import { ChatAnthropic } from '@langchain/anthropic'`] : []),
     ...(proveedores.has('google') ? [`import { ChatGoogleGenerativeAI } from '@langchain/google-genai'`] : []),
-    `import { MemorySaver, START, StateGraph${servicios.size ? ', type LangGraphRunnableConfig' : ''} } from '@langchain/langgraph'`,
+    `import { START, StateGraph${servicios.size ? ', type LangGraphRunnableConfig' : ''} } from '@langchain/langgraph'`,
     ...(proveedores.has('openai') ? [`import { ChatOpenAI } from '@langchain/openai'`] : []),
     ...(hay('aprobacion') ? [`import { pedirAprobacion } from './lib/aprobacion.ts'`] : []),
+    ...(proveedores.has('antigravity') ? [`import { ChatAntigravity } from './lib/chat-antigravity.ts'`] : []),
     ...(proveedores.has('claude-code') ? [`import { ChatClaudeCode } from './lib/claude.ts'`] : []),
+    ...(proveedores.has('cursor') ? [`import { ChatCursor } from './lib/chat-cursor.ts'`] : []),
     ...(hay('documentos') ? [`import { buscarDocumentos } from './lib/documentos.ts'`] : []),
     ...(usaDrive(f.nodos.flatMap(origenesDe)) ? [`import { leerDrive } from './lib/documentos-drive.ts'`] : []),
     ...(servicios.has('drive') ? [`import { drive } from './lib/drive.ts'`] : []),
@@ -118,7 +131,8 @@ export function crearGrafo(f: Flujo, propias: Record<string, string> = {}): stri
     ...(servicios.has('gmail') ? [`import { gmail } from './lib/gmail.ts'`] : []),
     ...(servicios.size ? [`import { usarHerramientas } from './lib/herramienta.ts'`] : []),
     ...(deModelo.length ? [`import { ${deModelo.join(', ')} } from './lib/modelo.ts'`] : []),
-    ...(servicios.has('web') ? [`import { cerrarNavegador, navegador } from './lib/navegador.ts'`] : []),
+    `import { DiscoSaver } from './lib/disco.ts'`,
+    ...(servicios.has('web') ? [`import { cerrarNavegador, navegador, soltarNavegador } from './lib/navegador.ts'`] : []),
     `import type { Formato } from './lib/formatos.ts'`,
   ]
   const lista = (ids: Iterable<string>) => `[${[...new Set(ids)].map(paso).join(', ')}]`
@@ -133,7 +147,6 @@ export function crearGrafo(f: Flujo, propias: Record<string, string> = {}): stri
   return `// Flujo: ${comentario(f.nombre)}
 // Creado por FlowSketch a partir del dibujo. Si lo editas, FlowSketch te avisará antes de reemplazarlo.
 ${importa.join('\n')}
-
 export const PREGUNTA = ${s(inicio.config.pregunta)}
 /** Qué tipo de resultado entrega cada nodo Fin. */
 export const FORMATOS: Record<string, Formato> = {${f.nodos.filter((n) => n.tipo === 'fin').map((n) => ` ${nombreFuncion(n.id)}: ${s(n.config.formato)}`).join(',')} }
@@ -148,7 +161,7 @@ const conectar = trazar({${[...esperas].map(([id, e]) => ` ${nombreFuncion(id)}:
 export const grafo = new StateGraph(Estado)
 ${uniones.join('\n')}
   .addConditionalEdges(START, empezar(${paso(inicio.id)}), [${paso(inicio.id)}])
-  .compile({ checkpointer: new MemorySaver() })
+  .compile({ checkpointer: new DiscoSaver() })
 
 export const cerrar = async (): Promise<void> => {${servicios.has('web') ? ' await cerrarNavegador() ' : ''}}
 `
@@ -172,7 +185,7 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   const usaGoogle = servicios.has('gmail') || servicios.has('drive') || documentosDrive
   const proveedores = new Set(f.nodos.filter(usaIA).map((n) => n.config.proveedor as Proveedor))
 
-  const libs = ['aprobacion', 'estado', 'salida', ...(proveedores.size ? ['modelo'] : []), ...(proveedores.has('claude-code') ? ['claude'] : []), ...(documentos.length ? ['documentos'] : []), ...(documentosDrive ? ['documentos-drive'] : []), ...(documentos.length || servicios.has('web') ? ['direcciones'] : []),
+  const libs = ['aprobacion', 'disco', 'estado', 'salida', ...(proveedores.size ? ['modelo', 'agente'] : []), ...(proveedores.has('claude-code') ? ['claude'] : []), ...(documentos.length ? ['documentos'] : []), ...(documentosDrive ? ['documentos-drive'] : []), ...(documentos.length || servicios.has('web') ? ['direcciones'] : []),
     ...(documentos.length || servicios.has('drive') ? ['pdf'] : []), ...(documentos.length ? ['office'] : []), ...(documentos.length || servicios.has('gmail') ? ['html'] : []), ...(servicios.size ? ['herramienta'] : []),
     ...(usaGoogle ? ['google'] : []), ...(servicios.has('gmail') ? ['gmail'] : []), ...(servicios.has('drive') ? ['drive'] : []), ...(servicios.has('web') ? ['navegador'] : [])]
   const base = (r: string) => readFileSync(path.join(RAIZ, 'template', r), 'utf8').replaceAll('\r\n', '\n')
@@ -204,6 +217,8 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   const pasos = [
     'Instala lo necesario: `npm install`', ...(claves.length || usaGoogle || f.langsmith ? ['Copia `.env.example` como `.env` y completa las claves.'] : []),
     ...(proveedores.has('claude-code') ? ['Ten Claude Code instalado y con tu sesión iniciada: ejecuta `claude` una vez para comprobarlo. El flujo usa tu suscripción, para tu uso personal; para dar servicio a otras personas, elige un proveedor con clave.'] : []),
+    ...(proveedores.has('cursor') ? ['Ten Cursor instalado y con tu sesión iniciada. El flujo usa tu sesión local, sin clave de pago.'] : []),
+    ...(proveedores.has('antigravity') ? ['Ten Antigravity instalado y con tu sesión iniciada. El flujo usa tu sesión local, sin clave de pago.'] : []),
     ...(enProyecto.length ? [`Pon tus documentos (PDF, Word, PowerPoint, Markdown, textos o CSV) en ${enProyecto.map(literal).join(' y ')}.`] : []),
     ...(deFuera.length ? [`El flujo también lee ${deFuera.map(literal).join(' y ')}. Comprueba que quieres que lo haga.`] : []),
     ...(usaGoogle ? [`En Google Cloud, crea un proyecto, activa ${apis}, configura la pantalla de consentimiento y crea un cliente OAuth de tipo «App de escritorio». Pon sus datos en \`.env\`. [Guía paso a paso](https://github.com/DevDaniel12/agentic-flowsketch/blob/main/docs/google.md)`, 'Conecta tu cuenta: `npm run google`'] : []),
@@ -215,7 +230,7 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
   return {
     'package.json': `${JSON.stringify(paquete, null, 2)}\n`,
     'tsconfig.json': base('tsconfig.json'),
-    '.gitignore': 'node_modules/\n.env\n.env.*\n!.env.example\n.credenciales/\n.indice/\n.respaldo/\nresultados/\n',
+    '.gitignore': 'node_modules/\n.env\n.env.*\n!.env.example\n.credenciales/\n.ejecucion/\n.indice/\n.respaldo/\nresultados/\n',
     '.env.example': `${env}\n`,
     'README.md': `# ${comentario(f.nombre)}\n\nProyecto LangGraph creado con FlowSketch. Necesita Node.js 22.18 o posterior.\n\n${pasos.map((p, i) => `${i + 1}. ${p}`).join('\n')}\n\nEl flujo está en \`src/grafo.ts\`.${servicios.size ? ' Enviar, modificar, borrar, pulsar y escribir siempre te piden aprobación.' : ''}\n`,
     'src/index.ts': base('src/index.ts'),
@@ -224,6 +239,14 @@ export function crearProyecto(f: Flujo, propias: Record<string, string> = {}): R
     'src/grafo.ts': crearGrafo(f, propias),
     ...Object.fromEntries(libs.map((l) => [`src/lib/${l}.ts`, base(`src/lib/${l}.ts`).replace("'../../../shared/salida.ts'", "'./formatos.ts'").replace("'../../../shared/", "'./")])),
     ...(proveedores.has('claude-code') ? { 'src/lib/claude-code.ts': base('../shared/claude-code.ts') } : {}),
+    ...(proveedores.has('cursor') ? {
+      'src/lib/chat-cursor.ts': base('src/lib/cursor.ts').replace("'../../../shared/salida.ts'", "'./formatos.ts'").replace("'../../../shared/", "'./"),
+      'src/lib/cursor.ts': base('../shared/cursor.ts'),
+    } : {}),
+    ...(proveedores.has('antigravity') ? {
+      'src/lib/chat-antigravity.ts': base('src/lib/antigravity.ts').replace("'../../../shared/salida.ts'", "'./formatos.ts'").replace("'../../../shared/", "'./"),
+      'src/lib/antigravity.ts': base('../shared/antigravity.ts'),
+    } : {}),
     ...(documentos.length ? { 'src/lib/origenes.ts': base('../shared/origenes.ts') } : {}),
     ...(usaGoogle ? {
       'src/google-login.ts': base('src/google-login.ts'),

@@ -13,22 +13,38 @@ detenido.catch(() => {})
 process.once('disconnect', () => parada.abort(new Error('FlowSketch se cerró.')))
 
 const esperas = new Map<string, (aprobado: boolean) => void>()
-let empezar: (entrada: string) => void
-const entrada = new Promise<string>((listo) => { empezar = listo })
-process.on('message', (m: { tipo: string; entrada?: string; id?: string; aprobado?: unknown }) => {
-  if (m.tipo === 'empezar') empezar(m.entrada ?? '')
+type Pedido = { entrada: string; hilo: string; continuar: boolean }
+let empezar: (pedido: Pedido) => void
+const entrada = new Promise<Pedido>((listo) => { empezar = listo })
+process.on('message', (m: { tipo: string; entrada?: string; hilo?: string; continuar?: unknown; id?: string; aprobado?: unknown }) => {
+  if (m.tipo === 'empezar') empezar({ entrada: m.entrada ?? '', hilo: m.hilo || crypto.randomUUID(), continuar: m.continuar === true })
   else if (m.tipo === 'parar') parada.abort(new Error('Lo detuviste.'))
   else if (m.tipo === 'responder') esperas.get(m.id!)?.(m.aprobado === true)
 })
 
 async function ejecutar(): Promise<void> {
-  const config = { configurable: { thread_id: crypto.randomUUID() }, recursionLimit: MAX_PASOS, signal: parada.signal }
-  let dato: Parameters<typeof grafo.stream>[0] = { entrada: await entrada }
+  const pedido = await entrada
+  const config = { configurable: { thread_id: pedido.hilo }, recursionLimit: MAX_PASOS, signal: parada.signal }
+  const correr = async (dato: unknown) => {
+    for await (const paso of await grafo.stream(dato as never, { ...config, streamMode: 'custom' })) await decir(paso as object)
+  }
+  let dato: unknown = { entrada: pedido.entrada }
+  if (pedido.continuar) {
+    const previo = await grafo.getState(config)
+    if (previo.tasks.some((t) => t.interrupts.length)) dato = undefined
+    else if (previo.next.length) dato = null
+    else if (previo.values && Object.keys((previo.values as { resultados?: object }).resultados ?? {}).length) {
+      return void await decir({ tipo: 'fin', entregas: await entregar(previo.values, FORMATOS) })
+    }
+  }
   for (;;) {
-    for await (const paso of await grafo.stream(dato, { ...config, streamMode: 'custom' })) await decir(paso as object)
+    if (dato !== undefined) await correr(dato)
     const estado = await grafo.getState(config)
     const peticiones = estado.tasks.flatMap((t) => t.interrupts)
-    if (!peticiones.length) return void await decir({ tipo: 'fin', entregas: await entregar(estado.values, FORMATOS) })
+    if (!peticiones.length) {
+      if (estado.next.length) { dato = null; continue }
+      return void await decir({ tipo: 'fin', entregas: await entregar(estado.values, FORMATOS) })
+    }
     const respuestas = await Promise.all(peticiones.map(async ({ id, value }) => {
       const { titulo, detalle } = value as Peticion
       const aprobado = await new Promise<boolean>((listo) => { esperas.set(id!, listo); void decir({ tipo: 'aprobar', id, titulo, detalle }) })

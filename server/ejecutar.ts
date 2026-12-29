@@ -1,7 +1,7 @@
 // Ejecuta un proyecto creado, sin instalarlo, y cuenta al editor por dónde va.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
 import { parseEnv } from 'node:util'
@@ -27,8 +27,9 @@ export type Suceso =
 /** Las pruebas cambian cómo se abre el programa. */
 export type Programa = { args?: string[]; entorno?: NodeJS.ProcessEnv }
 
-const MAX_DOCUMENTO = 25_000_000
+const AVISO_PESO = 1_000_000_000
 const EXTENSION = /\.(pdf|docx|pptx|md|markdown|txt|csv)$/i
+const peso = (n: number) => `${(n / 1_000_000_000).toFixed(1)} GB`
 
 /** Las carpetas de documentos que están dentro del proyecto. */
 const carpetasPropias = (f: Flujo): string[] => [...new Set(f.nodos.filter((n) => n.tipo === 'documentos').flatMap((n) => separarOrigenes(String(n.config.origen))))]
@@ -41,14 +42,27 @@ async function dentroDe(carpeta: string, ruta: string): Promise<string> {
   return destino
 }
 
-export type Documentos = { carpeta: string; archivos: string[] }[]
+export type Documentos = { carpeta: string; archivos: string[]; aviso?: string }[]
 /** Los documentos que hay en las carpetas del proyecto. Crea las que falten. */
 export async function listarDocumentos(f: Flujo, base: string): Promise<Documentos> {
   const proyecto = await carpetaDe(f, base)
   return Promise.all(carpetasPropias(f).map(async (carpeta) => {
     const dir = await dentroDe(proyecto, carpeta)
     await mkdir(dir, { recursive: true })
-    return { carpeta, archivos: (await readdir(dir, { recursive: true, withFileTypes: true })).filter((e) => e.isFile() && EXTENSION.test(e.name)).map((e) => e.name).slice(0, 2000) }
+    const entradas = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((e) => e.isFile() && EXTENSION.test(e.name)).slice(0, 2000)
+    const archivos: string[] = []
+    const pesados: string[] = []
+    let total = 0
+    for (const e of entradas) {
+      archivos.push(e.name)
+      const tamano = (await stat(path.join(e.parentPath, e.name))).size
+      total += tamano
+      if (tamano > AVISO_PESO) pesados.push(e.name)
+    }
+    const aviso = pesados.length || total > AVISO_PESO
+      ? `${pesados.map((n) => `«${n}» pesa más de 1 GB`).join('. ')}${pesados.length && total > AVISO_PESO ? '. ' : ''}${total > AVISO_PESO ? `La carpeta «${carpeta}» pesa ${peso(total)}` : ''}. Se usa igual.`
+      : undefined
+    return aviso ? { carpeta, archivos, aviso } : { carpeta, archivos }
   }))
 }
 
@@ -58,7 +72,6 @@ export async function guardarDocumento(f: Flujo, base: string, { carpeta, nombre
   if (/[<>:"/\\|?*\p{Cc}]/u.test(nombre) || nombre.length > 150 || /^[.~]/.test(nombre) || /^(con|prn|aux|nul|com\d|lpt\d)\./i.test(nombre)) throw new Aviso(`«${nombre.slice(0, 80)}» no sirve como nombre de archivo. Cámbialo y vuelve a añadirlo.`)
   if (!EXTENSION.test(nombre)) throw new Aviso(`«${nombre}» no se puede leer. Usa PDF, Word (.docx), PowerPoint (.pptx), Markdown, texto o CSV.`)
   const contenido = Buffer.from(datos, 'base64')
-  if (contenido.length > MAX_DOCUMENTO) throw new Aviso(`«${nombre}» ocupa más de 25 MB.`)
   const dir = await dentroDe(await carpetaDe(f, base), carpeta)
   await mkdir(dir, { recursive: true })
   await writeFile(path.join(dir, nombre), contenido, { flag: 'wx' }).catch((e: NodeJS.ErrnoException) => { throw e.code === 'EEXIST' ? new Aviso(`Ya hay un documento llamado «${nombre}».`) : e })
@@ -81,13 +94,45 @@ function revisarClaves(f: Flujo, entorno: NodeJS.ProcessEnv): void {
   const donde = `en el archivo ${path.join(RAIZ, '.env')}`
   for (const n of f.nodos.filter(usaIA)) {
     const { clave } = PROVEEDORES[n.config.proveedor as keyof typeof PROVEEDORES]
-    if (clave && !entorno[clave]) throw new Aviso(`«${n.nombre}» necesita una clave de pago. Elige «Claude Code» como proveedor para usar tu suscripción, o pon ${clave}=tu-clave ${donde}.`)
+    if (clave && !entorno[clave]) throw new Aviso(`«${n.nombre}» necesita una clave de pago. Elige «Cursor», «Antigravity» o «Claude Code» como proveedor para usar tu suscripción, o pon ${clave}=tu-clave ${donde}.`)
   }
   if (usaGoogle(f) && !(entorno.GOOGLE_CLIENT_ID && entorno.GOOGLE_CLIENT_SECRET)) throw new Aviso(`Este flujo usa Google. La primera vez hay que crear un acceso en Google Cloud, y después sirve para todos tus flujos. La guía está en docs/google.md. Pon GOOGLE_CLIENT_ID y GOOGLE_CLIENT_SECRET ${donde}.`)
   if (f.langsmith && !entorno.LANGSMITH_API_KEY) throw new Aviso(`Registrar en LangSmith necesita una clave. Desmárcalo en «Ajustes del flujo» o pon LANGSMITH_API_KEY=tu-clave ${donde}.`)
 }
 
 const abiertas = new Map<string, ChildProcess>()
+
+export type Avance = { hay: true; entrada: string; hilo: string; hechos: string[] } | { hay: false }
+type Guardado = { hilo: string; entrada: string; flujo: string; estado: 'marcha' | 'interrumpida'; hechos: string[] }
+
+const rutaAvance = (carpeta: string) => path.join(carpeta, '.ejecucion', 'avance.json')
+
+async function leerGuardado(carpeta: string): Promise<Guardado | undefined> {
+  try {
+    const d = JSON.parse(await readFile(rutaAvance(carpeta), 'utf8')) as Guardado
+    if (typeof d.hilo === 'string' && typeof d.entrada === 'string' && typeof d.flujo === 'string' && (d.estado === 'marcha' || d.estado === 'interrumpida') && Array.isArray(d.hechos)) return d
+  } catch { /* No hay avance, o no se puede leer. */ }
+}
+
+async function escribirAvance(carpeta: string, dato: Guardado): Promise<void> {
+  await mkdir(path.join(carpeta, '.ejecucion'), { recursive: true })
+  await writeFile(rutaAvance(carpeta), `${JSON.stringify(dato)}\n`)
+}
+
+export async function leerAvance(f: Flujo, base: string): Promise<Avance> {
+  try {
+    const carpeta = await carpetaDe(f, base)
+    const d = await leerGuardado(carpeta)
+    if (!d || d.flujo !== f.id) return { hay: false }
+    return { hay: true, entrada: d.entrada, hilo: d.hilo, hechos: d.hechos.filter((id) => typeof id === 'string') }
+  } catch {
+    return { hay: false }
+  }
+}
+
+export async function borrarAvance(f: Flujo, base: string): Promise<void> {
+  try { await rm(path.join(await carpetaDe(f, base), '.ejecucion'), { recursive: true, force: true }) } catch { /* El proyecto aún no existe. */ }
+}
 
 export function responder(ejecucion: unknown, id: unknown, aprobado: unknown): void {
   const p = abiertas.get(String(ejecucion))
@@ -127,7 +172,7 @@ async function conectarGoogle(carpeta: string, env: NodeJS.ProcessEnv, args: str
 const paraElEditor = (t: string) => t.replace(/(Vuelve a ejecutar|Ejecuta|ejecuta):? npm run google/g, (_, v: string) => (v[0] === 'e' ? 'conecta otra vez tu cuenta' : 'Conecta otra vez tu cuenta')).replace(/npm run google/g, 'la conexión')
 const pideGoogle = (t: string) => t.includes('npm run google')
 
-export async function ejecutarProyecto(f: Flujo, base: string, { entrada, reconectar }: { entrada: string; reconectar: boolean }, emitir: (s: Suceso) => void, senal: AbortSignal, { args = [], entorno: externo = process.env }: Programa = {}): Promise<void> {
+export async function ejecutarProyecto(f: Flujo, base: string, { entrada, reconectar, continuar }: { entrada: string; reconectar: boolean; continuar?: boolean }, emitir: (s: Suceso) => void, senal: AbortSignal, { args = [], entorno: externo = process.env }: Programa = {}): Promise<void> {
   const carpeta = await carpetaDe(f, base)
   if (!existsSync(path.join(carpeta, 'src', 'editor.ts'))) throw new Aviso('Este código es de una versión anterior de FlowSketch y no se puede ejecutar desde aquí. Vuelve a crearlo.')
   const env = await entornoDe(carpeta, f, externo)
@@ -135,27 +180,43 @@ export async function ejecutarProyecto(f: Flujo, base: string, { entrada, recone
   if (usaGoogle(f) && (reconectar || !existsSync(path.join(carpeta, '.credenciales', 'google.json')))) await conectarGoogle(carpeta, env, args, senal, emitir)
   senal.throwIfAborted()
 
+  const previo = continuar ? await leerGuardado(carpeta) : undefined
+  const sigue = !!(previo && previo.flujo === f.id)
+  if (!sigue) await rm(path.join(carpeta, '.ejecucion'), { recursive: true, force: true })
+  const avance: Guardado = sigue ? { ...previo!, estado: 'marcha' } : { hilo: crypto.randomUUID(), entrada, flujo: f.id, estado: 'marcha', hechos: [] }
+  await escribirAvance(carpeta, avance)
+
   const p = spawn(process.execPath, [...args, 'src/editor.ts'], { cwd: carpeta, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
   const ejecucion = crypto.randomUUID()
   abiertas.set(ejecucion, p)
   let acabo = false
+  let termino = false
   let google = false
   const avisar = (texto: string) => { google ||= pideGoogle(texto); emitir({ tipo: 'aviso', texto: paraElEditor(texto) }) }
   // Lo que el flujo cuenta en la terminal. Los errores que no son un aviso solo interesan a quien programa.
   createInterface({ input: p.stdout! }).on('line', (l) => { if (l.trim()) avisar(l) })
   createInterface({ input: p.stderr! }).on('line', (l) => { if (/^Aviso: /.test(l)) avisar(l); else if (l.trim()) console.error(l) })
   p.on('message', (m: Suceso) => {
-    if (m.tipo === 'nodo') emitir({ ...m, id: m.id.replace(/^paso_/, ''), ...('hacia' in m ? { hacia: m.hacia?.map((h) => h.replace(/^paso_/, '')) } : {}) } as Suceso)
-    else if (m.tipo === 'fin') { acabo = true; emitir({ ...m, carpeta }) }
+    if (m.tipo === 'nodo') {
+      const id = m.id.replace(/^paso_/, '')
+      if (m.estado === 'termina' && !avance.hechos.includes(id)) {
+        avance.hechos.push(id)
+        void escribirAvance(carpeta, avance)
+      }
+      emitir({ ...m, id, ...('hacia' in m ? { hacia: m.hacia?.map((h) => h.replace(/^paso_/, '')) } : {}) } as Suceso)
+    }
+    else if (m.tipo === 'fin') { acabo = true; termino = true; emitir({ ...m, carpeta }) }
     else if (m.tipo === 'error') { acabo = true; emitir({ ...m, mensaje: paraElEditor(m.mensaje), google: google || pideGoogle(m.mensaje) }) }
     else emitir(m)
   })
   emitir({ tipo: 'abierta', ejecucion })
-  p.send({ tipo: 'empezar', entrada }, () => {})
+  p.send({ tipo: 'empezar', entrada: avance.entrada, hilo: avance.hilo, continuar: sigue }, () => {})
   try {
     await esperar(p, senal)
   } finally {
     abiertas.delete(ejecucion)
+    if (termino) await rm(path.join(carpeta, '.ejecucion'), { recursive: true, force: true }).catch(() => {})
+    else await escribirAvance(carpeta, { ...avance, estado: 'interrumpida' }).catch(() => {})
   }
   if (!acabo && !senal.aborted) emitir({ tipo: 'error', mensaje: 'El flujo se cerró antes de terminar. El detalle está en la terminal de FlowSketch.' })
 }

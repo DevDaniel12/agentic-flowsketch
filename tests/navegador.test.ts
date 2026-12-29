@@ -12,7 +12,7 @@ import { Annotation, Command, INTERRUPT, MemorySaver, START, StateGraph } from '
 import { MCPAdapter } from '@langchain/mcp-adapters'
 import { crearProyecto, RAIZ } from '../server/codigo.ts'
 import { direccionPermitida } from '../template/src/lib/direcciones.ts'
-import { cerrarNavegador, navegador } from '../template/src/lib/navegador.ts'
+import { cerrarNavegador, navegador, soltarNavegador } from '../template/src/lib/navegador.ts'
 import { EJEMPLOS } from './con-clave.ts'
 
 const PUBLICA = '93.184.215.14'
@@ -101,6 +101,15 @@ test('solo se permiten direcciones públicas', async () => {
 test('al modelo solo llegan abrir, leer, pulsar y escribir', async () => {
   assert.deepEqual((await navegador('leer')).map((t) => t.name), ['browser_navigate', 'browser_snapshot'])
   assert.deepEqual((await navegador('todo')).map((t) => t.name), ['browser_navigate', 'browser_snapshot', 'browser_click', 'browser_type'])
+})
+
+test('con dos navegadores, dos nodos a la vez no comparten página', async () => {
+  const uno = await navegador('leer', 2)
+  const dos = await navegador('leer', 2)
+  soltarNavegador(uno)
+  soltarNavegador(dos)
+  await cerrarNavegador()
+  assert.equal(web.cierres, 2)
 })
 
 test('si falta una herramienta esperada, lo dice y cierra el navegador', async () => {

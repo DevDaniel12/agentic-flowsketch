@@ -1,5 +1,5 @@
 import { Background, BaseEdge, ConnectionLineType, ConnectionMode, Controls, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, useNodesInitialized, useReactFlow, useViewportStore, type AriaLabelConfig, type Edge, type EdgeProps, type NodeProps } from '@xyflow/react'
-import { Fragment, memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type Dispatch, type DragEvent } from 'react'
+import { createContext, Fragment, memo, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type Dispatch, type DragEvent } from 'react'
 import { camposVisibles, LADOS, NOMBRES_TIPO, salidasDe, separarRutas, TIPOS, type Lado, type Nodo, type Problema, type Tipo } from '../shared/flujo.ts'
 import { separarOrigenes } from '../shared/origenes.ts'
 import { nodoNuevo, puedeConectar, type Accion, type Editor, type NodoVista } from './estado.ts'
@@ -12,7 +12,7 @@ function detalle(n: Nodo): string {
   if (n.tipo === 'documentos') return separarOrigenes(String(n.config.origen)).join(' · ')
   if (n.tipo === 'rutas') return separarRutas(String(n.config.rutas)).join(' · ')
   const campos = camposVisibles(n)
-  const cortos = campos.filter((c) => c.tipo === 'opcion' || c.tipo === 'texto' || c.tipo === 'lista')
+  const cortos = campos.filter((c) => c.clave !== 'agente' && (c.tipo === 'opcion' || c.tipo === 'texto' || c.tipo === 'lista'))
     .map((c) => c.opciones?.find(([v]) => v === n.config[c.clave])?.[1] ?? String(n.config[c.clave] ?? '')).filter((t) => t.trim())
   // Las aclaraciones entre paréntesis solo caben en el panel.
   return cortos.length ? cortos.slice(0, 2).map((t, i) => (campos[i]?.opciones ? t.replace(/ \(.*\)$/, '') : t)).join(' · ') : String(n.config[campos.find((c) => c.tipo === 'parrafo')?.clave ?? ''] ?? '')
@@ -20,9 +20,12 @@ function detalle(n: Nodo): string {
 
 const POSICION: Record<Lado, Position> = { arriba: Position.Top, derecha: Position.Right, abajo: Position.Bottom, izquierda: Position.Left }
 
+const EjecutarInicio = createContext<{ alEjecutar: () => void; bloqueado: boolean }>({ alEjecutar: () => {}, bloqueado: false })
+
 const NodoLienzo = memo(function NodoLienzo({ data: n }: NodeProps<NodoVista>) {
   const { entrada, etiqueta } = TIPOS[n.tipo]
   const falta = n.tipo === 'documentos' && !detalle(n)
+  const { alEjecutar, bloqueado } = useContext(EjecutarInicio)
   return (
     <div className="nodo">
       {/* Todos los puntos son de salida: con ConnectionMode.Loose también reciben, y el sentido es el del arrastre. */}
@@ -34,7 +37,7 @@ const NodoLienzo = memo(function NodoLienzo({ data: n }: NodeProps<NodoVista>) {
           <strong>{n.nombre || 'Sin nombre'}</strong>
         </div>
       </div>
-      {falta ? <p className="falta">Falta la carpeta o el enlace</p> : <p>{detalle(n)}</p>}
+      {n.tipo === 'inicio' ? <button type="button" className="principal nodrag" disabled={bloqueado} onClick={(ev) => { ev.stopPropagation(); alEjecutar() }}>Ejecutar</button> : falta ? <p className="falta">Falta la carpeta o el enlace</p> : <p>{detalle(n)}</p>}
       <div className="nodo-lejos" aria-hidden="true">
         <Icono tipo={n.tipo} />
         <div><strong>{n.nombre || 'Sin nombre'}</strong>{falta && <span className="falta">Falta carpeta</span>}{n.tipo === 'fin' && <span className="tipo-salida">{detalle(n)}</span>}</div>
@@ -79,7 +82,7 @@ const VISTA_INICIAL = { ...VISTA, minZoom: 0.5 } as const
 const LEJOS = 0.85
 const ARRASTRE = 'application/x-flowsketch'
 
-export function Lienzo({ editor, enviar, bloqueado, problemas, marcha }: { editor: Editor; enviar: Dispatch<Accion>; bloqueado: boolean; problemas: Problema[]; marcha?: Marcha }) {
+export function Lienzo({ editor, enviar, bloqueado, problemas, marcha, alEjecutar }: { editor: Editor; enviar: Dispatch<Accion>; bloqueado: boolean; problemas: Problema[]; marcha?: Marcha; alEjecutar: () => void }) {
   const { flujo, seleccion, medidas, arrastre, mirar } = editor
   const { screenToFlowPosition, getViewport, setViewport, setCenter, fitView } = useReactFlow()
   // A saltos, para no volver a dibujar con cada movimiento de la rueda.
@@ -156,6 +159,7 @@ export function Lienzo({ editor, enviar, bloqueado, problemas, marcha }: { edito
   }
 
   return (
+    <EjecutarInicio.Provider value={{ alEjecutar, bloqueado }}>
     <main ref={marco} className={`lienzo${escala < 1 ? ' lejos' : ''}`} style={{ '--letra': `${Math.min(23, 14 / escala)}px` } as CSSProperties} aria-label="Lienzo del flujo">
       <ReactFlow
         nodes={nodos} edges={conexiones} nodeTypes={TIPOS_NODO} edgeTypes={TIPOS_LINEA} ariaLabelConfig={TEXTOS}
@@ -172,6 +176,7 @@ export function Lienzo({ editor, enviar, bloqueado, problemas, marcha }: { edito
       </ReactFlow>
       {editor.aviso && <div className="aviso-lienzo" role="alert"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3zM12 10v4M12 17v.01" /></svg><span>{editor.aviso}</span><button type="button" className="cerrar" aria-label="Cerrar el aviso" onClick={() => enviar({ tipo: 'cerrarAviso' })}>×</button></div>}
     </main>
+    </EjecutarInicio.Provider>
   )
 }
 

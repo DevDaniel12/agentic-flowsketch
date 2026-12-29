@@ -243,7 +243,11 @@ export function ponerCampo(f: Flujo, id: string, clave: string, valor: Valor): F
     // El modelo de un proveedor no existe en otro.
     if (clave === 'proveedor') {
       const defecto = configInicial(n.tipo)
-      config.modelo = valor === 'anthropic' || valor === defecto.proveedor ? defecto.modelo! : ''
+      if (valor === 'cursor') config.modeloCursor = 'grok-4.7-high'
+      else if (valor === 'antigravity') config.modeloAgy = 'gemini-helium-high'
+      else if (valor === 'claude-code') config.modeloClaude = 'cuenta'
+      else if (valor === 'anthropic') config.modelo = defecto.modelo!
+      else config.modelo = ''
     }
     // Una condición que pasa a usar IA empieza con el modelo de los demás nodos.
     if (clave === 'regla' && valor === 'ia' && n.config.regla !== 'ia') return { config: conModelo(config, modeloComun(f)) }
@@ -251,7 +255,7 @@ export function ponerCampo(f: Flujo, id: string, clave: string, valor: Valor): F
   })
 }
 
-const DE_MODELO = ['proveedor', 'modelo', 'modeloClaude'] as const
+const DE_MODELO = ['proveedor', 'modelo', 'modeloClaude', 'modeloCursor', 'modeloAgy'] as const
 type Modelo = Record<(typeof DE_MODELO)[number], Valor>
 /** Lo que comparten todos los nodos con IA. Falta lo que no es igual en todos. */
 export function modeloComun(f: Flujo): Partial<Modelo> {

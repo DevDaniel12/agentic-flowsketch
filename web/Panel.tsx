@@ -1,9 +1,108 @@
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type Dispatch } from 'react'
 import { camposVisibles, MAX_RUTAS, salidasDe, TIPOS, usaIA, type Campo, type Conexion, type Flujo, type Nodo, type Problema, type Salida, type Valor } from '../shared/flujo.ts'
-import { borrar, cambiarSalida, configurar, idConexion, nombreMalo, ponerCampo, ponerLista, salidasLibres, modeloComun, unir, usarEnTodos, type Accion, type Editor, type Elemento } from './estado.ts'
+import { borrar, cambiarSalida, configurar, idConexion, nombreMalo, ponerCampo, ponerLista, usarEnTodos, type Accion, type Editor, type Elemento } from './estado.ts'
+import { leerCarpetaAgente, mensajeDe } from './api.ts'
 import { Icono } from './iconos.tsx'
 
-type Props = { editor: Editor; enviar: Dispatch<Accion>; ia: string | null | undefined | false; problemas: Problema[] }
+type Props = { editor: Editor; enviar: Dispatch<Accion>; ia?: string | null | false; problemas: Problema[]; eleccion: EleccionModelo; alElegir: (e: EleccionModelo, grupo?: string) => void; alEjecutar: () => void }
+
+export type ClaveModelo = 'proveedor' | 'modelo' | 'modeloClaude' | 'modeloCursor' | 'modeloAgy'
+export type EleccionModelo = Record<ClaveModelo, string>
+export const ELECCION_INICIAL: EleccionModelo = { proveedor: 'cursor', modelo: 'claude-opus-5-6', modeloClaude: 'cuenta', modeloCursor: 'grok-4.7-high', modeloAgy: 'gemini-helium-high' }
+
+const PROVEEDORES: [string, string][] = [['cursor', 'Cursor (tu sesión)'], ['antigravity', 'Antigravity (tu sesión)'], ['claude-code', 'Claude Code (tu suscripción)'], ['anthropic', 'Anthropic'], ['openai', 'OpenAI'], ['google', 'Google']]
+const MODELOS_CURSOR: [string, string][] = [['grok-4.7-high', 'Grok 4.7 High'], ['grok-4.7-medium', 'Grok 4.7 Medium'], ['grok-4.7-low', 'Grok 4.7 Low'], ['grok-4.7-xhigh', 'Grok 4.7 Extra High'], ['composer-2.5', 'Composer 2.5'], ['auto', 'El de Cursor'], ['cursor-grok-4.6-high', 'Grok 4.6']]
+const MODELOS_AGY: [string, string][] = [['gemini-helium-high', 'Gemini Helium High'], ['gemini-helium-xhigh', 'Gemini Helium Extra High'], ['gemini-helium-medium', 'Gemini Helium Medium'], ['gemini-helium-low', 'Gemini Helium Low'], ['gemini-4-hydrogen-high', 'Gemini 4 Hydrogen High'], ['gemini-4-hydrogen-xhigh', 'Gemini 4 Hydrogen Extra High'], ['gemini-4-hydrogen-medium', 'Gemini 4 Hydrogen Medium'], ['gemini-4-hydrogen-low', 'Gemini 4 Hydrogen Low']]
+const MODELOS_CLAUDE: [string, string][] = [['cuenta', 'El de tu cuenta'], ['haiku', 'Haiku'], ['sonnet', 'Sonnet'], ['opus', 'Opus'], ['fable', 'Fable (puede pedir créditos)']]
+const MODELOS_ANTHROPIC = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2']
+
+const opcionesDe = (clave: string, respaldo: [string, string][]) => {
+  const deTipo = TIPOS.modelo.campos.find((c) => c.clave === clave)?.opciones
+  if (!deTipo?.length) return respaldo
+  if (clave !== 'proveedor') return deTipo
+  const vistos = new Set(deTipo.map(([v]) => v))
+  return [...respaldo.filter(([v]) => !vistos.has(v)), ...deTipo]
+}
+const claveDelModelo = (proveedor: string): Exclude<ClaveModelo, 'proveedor'> =>
+  proveedor === 'cursor' ? 'modeloCursor' : proveedor === 'antigravity' ? 'modeloAgy' : proveedor === 'claude-code' ? 'modeloClaude' : 'modelo'
+const enTodos = (f: Flujo, clave: ClaveModelo, valor: Valor) => usarEnTodos(f, clave, valor)
+
+const comunDe = (flujo: Flujo, clave: string): string | undefined => {
+  const nodos = flujo.nodos.filter(usaIA)
+  if (!nodos.length) return undefined
+  const v = nodos[0]!.config[clave]
+  return nodos.every((n) => n.config[clave] === v) ? (v === undefined ? undefined : String(v)) : undefined
+}
+
+/** Lo que se ve en el selector: el de todos los nodos, o la elección pendiente si aún no hay ninguno con IA. */
+export function eleccionVisible(flujo: Flujo, pendiente?: EleccionModelo): { hayIA: boolean; mixtoProveedor: boolean; mixtoModelo: boolean; eleccion: EleccionModelo } {
+  if (!flujo.nodos.some(usaIA)) return { hayIA: false, mixtoProveedor: false, mixtoModelo: false, eleccion: pendiente ?? ELECCION_INICIAL }
+  const proveedor = comunDe(flujo, 'proveedor')
+  const eleccion: EleccionModelo = {
+    proveedor: proveedor ?? '',
+    modelo: comunDe(flujo, 'modelo') ?? ELECCION_INICIAL.modelo,
+    modeloClaude: comunDe(flujo, 'modeloClaude') ?? ELECCION_INICIAL.modeloClaude,
+    modeloCursor: comunDe(flujo, 'modeloCursor') ?? ELECCION_INICIAL.modeloCursor,
+    modeloAgy: comunDe(flujo, 'modeloAgy') ?? ELECCION_INICIAL.modeloAgy,
+  }
+  const clave = proveedor ? claveDelModelo(proveedor) : undefined
+  const mixtoModelo = !!clave && comunDe(flujo, clave) === undefined && flujo.nodos.filter(usaIA).some((n) => n.config[clave] !== undefined)
+  return { hayIA: true, mixtoProveedor: proveedor === undefined, mixtoModelo, eleccion }
+}
+
+/** Aplica la elección a todos los nodos con IA. Si todavía no hay ninguno, no cambia el flujo. */
+export function aplicarEleccion(f: Flujo, e: EleccionModelo): Flujo {
+  if (!e.proveedor || !f.nodos.some(usaIA)) return f
+  let g = enTodos(f, 'proveedor', e.proveedor)
+  const clave = claveDelModelo(e.proveedor)
+  const valor = e[clave] || ELECCION_INICIAL[clave]
+  return valor ? enTodos(g, clave, valor) : g
+}
+
+export function SelectorModelo({ flujo, eleccion, alElegir, compacto }: { flujo: Flujo; eleccion: EleccionModelo; alElegir: (e: EleccionModelo, grupo?: string) => void; compacto?: boolean }) {
+  const id = useId()
+  const visto = eleccionVisible(flujo, eleccion)
+  const { mixtoProveedor, mixtoModelo } = visto
+  const actual = visto.eleccion
+  const proveedor = mixtoProveedor ? '' : actual.proveedor
+  const clave = proveedor ? claveDelModelo(proveedor) : undefined
+  const deLista = clave === 'modeloCursor' ? opcionesDe('modeloCursor', MODELOS_CURSOR) : clave === 'modeloAgy' ? opcionesDe('modeloAgy', MODELOS_AGY) : clave === 'modeloClaude' ? opcionesDe('modeloClaude', MODELOS_CLAUDE) : undefined
+  const poner = (cambio: Partial<EleccionModelo>, grupo?: string) => alElegir({ ...actual, ...cambio }, grupo)
+  return (
+    <div className={compacto ? 'modelo-barra' : 'modelo-todos'} role="group" aria-labelledby={`${id}-titulo`}>
+      {compacto
+        ? <span className="modelo-barra-titulo" id={`${id}-titulo`}>Modelo para ejecutar, Crear y Dibujar con IA</span>
+        : <h3 id={`${id}-titulo`}>Modelo de todos los nodos</h3>}
+      <label className={compacto ? 'modelo-barra-campo' : 'campo'} htmlFor={`${id}-proveedor`}>
+        {!compacto && 'Proveedor'}
+        <select id={`${id}-proveedor`} aria-label="Proveedor" title="Proveedor" value={proveedor} onChange={(ev) => poner({ proveedor: ev.target.value })}>
+          {mixtoProveedor && <option value="" disabled>Varios</option>}
+          {opcionesDe('proveedor', PROVEEDORES).map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+        </select>
+      </label>
+      {clave && deLista && (
+        <label className={compacto ? 'modelo-barra-campo' : 'campo'} htmlFor={`${id}-modelo`}>
+          {!compacto && 'Modelo'}
+          <select id={`${id}-modelo`} aria-label="Modelo" title="Modelo" value={mixtoModelo ? '' : actual[clave]} onChange={(ev) => poner({ [clave]: ev.target.value })}>
+            {mixtoModelo && <option value="" disabled>Varios</option>}
+            {deLista.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+          </select>
+        </label>
+      )}
+      {clave === 'modelo' && (
+        <label className={compacto ? 'modelo-barra-campo' : 'campo'} htmlFor={`${id}-modelo`}>
+          {!compacto && 'Modelo'}
+          <input id={`${id}-modelo`} aria-label="Modelo" title="Modelo" list={proveedor === 'anthropic' ? (compacto ? 'modelos-anthropic-barra' : 'modelos-anthropic') : undefined} value={mixtoModelo ? '' : actual.modelo} placeholder={mixtoModelo ? 'Varios' : 'Escribe el identificador'} autoComplete="off"
+            onChange={(ev) => poner({ modelo: ev.target.value }, 'modelo de todos')} />
+        </label>
+      )}
+      {!compacto && proveedor && clave === 'modelo' && <small>Este proveedor necesita una clave de pago.</small>}
+      {!compacto && <small>Cambia todos los nodos con IA. Para usar otro en uno solo, elígelo en ese nodo. También vale para «Crear y ejecutar» y «Dibujar con IA».</small>}
+      {compacto && <small className="modelo-barra-ayuda">Vale para cada nodo con IA, para «Crear y ejecutar» y para «Dibujar con IA».</small>}
+      {compacto && proveedor === 'anthropic' && <datalist id="modelos-anthropic-barra">{MODELOS_ANTHROPIC.map((m) => <option key={m} value={m} />)}</datalist>}
+    </div>
+  )
+}
 
 /** Cada problema lleva a su nodo, si lo tiene. */
 export function ListaProblemas({ problemas, ir }: { problemas: Problema[]; ir: (id: string) => void }) {
@@ -14,14 +113,14 @@ export function ListaProblemas({ problemas, ir }: { problemas: Problema[]; ir: (
   )
 }
 
-export function Panel({ editor: { flujo, seleccion }, enviar, ia, problemas }: Props) {
+export function Panel({ editor: { flujo, seleccion }, enviar, problemas, eleccion, alElegir, alEjecutar }: Props) {
   const nodo = seleccion.length === 1 ? flujo.nodos.find((n) => n.id === seleccion[0]) : undefined
   const conexion = seleccion.length === 1 ? flujo.conexiones.find((c) => c.id === seleccion[0]) : undefined
   const eliminar = (texto: string) => <button type="button" className="peligro" onClick={() => enviar({ tipo: 'cambiar', cambio: (f) => borrar(f, seleccion) })}>{texto}</button>
 
   const sugerencias = <datalist id="modelos-anthropic">{MODELOS_ANTHROPIC.map((m) => <option key={m} value={m} />)}</datalist>
 
-  if (nodo) return <aside className="panel nokey" aria-label="Configurar el nodo"><FormularioNodo key={nodo.id} nodo={nodo} flujo={flujo} enviar={enviar} problemas={problemas.filter((p) => p.nodo === nodo.id)} />{eliminar('Borrar nodo')}{sugerencias}</aside>
+  if (nodo) return <aside className="panel nokey" aria-label="Configurar el nodo"><FormularioNodo key={nodo.id} nodo={nodo} flujo={flujo} enviar={enviar} problemas={problemas.filter((p) => p.nodo === nodo.id)} alEjecutar={alEjecutar} />{eliminar('Borrar nodo')}{sugerencias}</aside>
   if (conexion) return <aside className="panel nokey" aria-label="Conexión"><FormularioConexion conexion={conexion} flujo={flujo} enviar={enviar} />{eliminar('Borrar conexión')}</aside>
   if (seleccion.length) return <aside className="panel nokey" aria-label="Selección"><h2>{seleccion.length} elementos elegidos</h2>{eliminar('Borrar los elegidos')}</aside>
   return (
@@ -29,24 +128,41 @@ export function Panel({ editor: { flujo, seleccion }, enviar, ia, problemas }: P
       <h2>Ajustes del flujo</h2>
       <h3>{problemas.length ? 'Qué falta' : 'El flujo está completo'}</h3>
       {problemas.length ? <ListaProblemas problemas={problemas} ir={(id) => enviar({ tipo: 'ir', id })} /> : <p>Ya puedes ejecutarlo.</p>}
-      {flujo.nodos.some(usaIA) && <ModeloDeTodos flujo={flujo} enviar={enviar} />}
+      <SelectorModelo flujo={flujo} eleccion={eleccion} alElegir={alElegir} />
+      <p className="tenue">El mismo modelo se elige también arriba, en la barra. Cada nodo puede usar otro.</p>
       <label className="casilla">
         <input type="checkbox" checked={flujo.langsmith} onChange={(ev) => { const langsmith = ev.target.checked; enviar({ tipo: 'cambiar', cambio: (f) => ({ ...f, langsmith }) }) }} />
         <span><strong>Registrar ejecuciones en LangSmith</strong><small>Envía los textos de cada ejecución a un servicio externo. Es opcional.</small></span>
       </label>
-      <h3>IA para dibujar</h3>
-      {ia ? <p>Conectada: <strong>{ia}</strong>.</p> : ia === null
-        ? <p>No hay ninguna conectada. Puedes dibujar, guardar y ejecutar igual. Solo hace falta para «Dibujar con IA».</p>
-        : <p>{ia === false ? 'No se pudo comprobar si hay una conectada. Guarda el flujo y recarga la página para intentarlo otra vez.' : 'Comprobando…'}</p>}
       {sugerencias}
-      <h3>Cómo se usa</h3>
-      <ul>
-        <li>Pulsa un nodo para configurarlo.</li>
-        <li>Para unir dos nodos, acerca el ratón al centro de un lado: aparece un círculo. Arrástralo hasta el otro nodo.</li>
-        <li>Pulsa una línea para ver sus opciones. Arrastra un extremo para llevarla a otro lado o nodo.</li>
-        <li>Borra lo elegido con la tecla Suprimir. Con Ctrl+Z se deshace cualquier cambio.</li>
-      </ul>
     </aside>
+  )
+}
+
+function CarpetaAgente({ nodo, enviar }: { nodo: Nodo; enviar: Dispatch<Accion> }) {
+  const id = useId()
+  const [error, setError] = useState('')
+  const valor = String(nodo.config.agente ?? '')
+  const poner = (agente: string, escribiendo?: boolean) => enviar({ tipo: 'cambiar', cambio: (f) => ponerCampo(f, nodo.id, 'agente', agente), grupo: escribiendo ? `${nodo.id} agente` : undefined })
+  const elegir = async () => {
+    setError('')
+    try {
+      const r = await leerCarpetaAgente()
+      if (!r.carpeta) return
+      poner(r.carpeta)
+    } catch (e) { setError(mensajeDe(e)) }
+  }
+  return (
+    <div className="campo">
+      <label htmlFor={id}>Carpeta o enlace del agente <em>opcional</em></label>
+      <div className="origen-agente">
+        <input id={id} value={valor} placeholder="Ruta de la carpeta o enlace https://" autoComplete="off" aria-describedby={`${id}-ayuda`}
+          onChange={(ev) => poner(ev.target.value, true)} />
+        <button type="button" onClick={() => void elegir()}>Elegir</button>
+      </div>
+      <small id={`${id}-ayuda`}>Dónde están sus instrucciones y skills: una carpeta de este equipo o un enlace.</small>
+      {error && <small className="error" role="alert">{error}</small>}
+    </div>
   )
 }
 
@@ -73,76 +189,12 @@ function FormularioConexion({ conexion: c, flujo, enviar }: { conexion: Conexion
   )
 }
 
-/** Conecta el nodo con otro sin usar el ratón. */
-function Conectar({ nodo, flujo, enviar }: { nodo: Nodo; flujo: Flujo; enviar: Dispatch<Accion> }) {
-  const id = useId()
-  const [salida, setSalida] = useState<Salida>()
-  const [destino, setDestino] = useState('')
-  const [hecho, setHecho] = useState('')
-  const libres = salidasLibres(flujo, nodo)
-  const elegida = libres.some(([s]) => s === salida) ? salida! : libres[0]?.[0]
-  const destinos = flujo.nodos.filter((n) => n.id !== nodo.id && TIPOS[n.tipo].entrada && !flujo.conexiones.some((c) => c.id === idConexion(nodo.id, elegida ?? 'salida', n.id)))
-  const valido = destinos.some((n) => n.id === destino) ? destino : ''
-  return (
-    <div className="campo aparte" role="group" aria-labelledby={`${id}-titulo`}>
-      <span className="titulo" id={`${id}-titulo`}>Conectar con otro nodo</span>
-      {!elegida ? <small>Todas las salidas están conectadas. Elige una línea para cambiarla.</small> : (
-        <>
-          {libres[0]![1] && <><label htmlFor={`${id}-salida`}>Salida</label><select id={`${id}-salida`} value={elegida} onChange={(ev) => setSalida(ev.target.value as Salida)}>{libres.map(([s, texto]) => <option key={s} value={s}>{texto}</option>)}</select></>}
-          <label htmlFor={`${id}-destino`}>Destino</label>
-          <select id={`${id}-destino`} value={valido} onChange={(ev) => { setDestino(ev.target.value); setHecho('') }}><option value="">Elige un nodo</option>{destinos.map((n) => <option key={n.id} value={n.id}>{n.nombre || 'Sin nombre'}</option>)}</select>
-          <button type="button" disabled={!valido} onClick={() => {
-            enviar({ tipo: 'cambiar', cambio: (f) => unir(f, { desde: nodo.id, salida: elegida, hasta: valido }) })
-            setHecho(`Conectado con «${destinos.find((n) => n.id === valido)?.nombre}».`)
-            setDestino('')
-          }}>Conectar</button>
-        </>
-      )}
-      <small role="status">{hecho}</small>
-    </div>
-  )
-}
-
-/** El modelo de todos los nodos a la vez. Cada nodo se puede cambiar después por separado. */
-function ModeloDeTodos({ flujo, enviar }: { flujo: Flujo; enviar: Dispatch<Accion> }) {
-  const id = useId()
-  const comun = modeloComun(flujo)
-  const poner = (clave: 'proveedor' | 'modelo' | 'modeloClaude', valor: Valor, grupo?: string) => enviar({ tipo: 'cambiar', cambio: (f) => usarEnTodos(f, clave, valor), grupo })
-  const lista = (clave: 'proveedor' | 'modeloClaude', etiqueta: string) => (
-    <div className="campo">
-      <label htmlFor={`${id}-${clave}`}>{etiqueta}</label>
-      <select id={`${id}-${clave}`} value={comun[clave] ?? ''} onChange={(ev) => poner(clave, ev.target.value)}>
-        {comun[clave] === undefined && <option value="" disabled>Varios</option>}
-        {TIPOS.modelo.campos.find((c) => c.clave === clave)!.opciones!.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
-      </select>
-    </div>
-  )
-  return (
-    <div className="modelo-todos" role="group" aria-labelledby={`${id}-titulo`}>
-      <h3 id={`${id}-titulo`}>Modelo de todos los nodos</h3>
-      {lista('proveedor', 'Proveedor')}
-      {comun.proveedor === 'claude-code' && lista('modeloClaude', 'Modelo')}
-      {comun.proveedor && comun.proveedor !== 'claude-code' && (
-        <div className="campo">
-          <label htmlFor={`${id}-modelo`}>Modelo</label>
-          <input id={`${id}-modelo`} list={comun.proveedor === 'anthropic' ? 'modelos-anthropic' : undefined} value={comun.modelo ?? ''} placeholder={comun.modelo === undefined ? 'Varios' : 'Escribe el identificador'} autoComplete="off" onChange={(ev) => poner('modelo', ev.target.value, 'modelo de todos')} />
-          <small>Este proveedor necesita una clave de pago.</small>
-        </div>
-      )}
-      <small>Cambia todos los nodos con IA. Para usar otro en uno solo, elígelo en ese nodo.</small>
-    </div>
-  )
-}
-const MODELOS_ANTHROPIC = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2']
-
-const enfocar = (e: HTMLElement | null) => e?.focus()
-
 /** Las instrucciones todavía no se pueden usar. Solo aparecen si el flujo ya las traía, para poder leerlas y borrarlas. */
 function Instrucciones({ nodo, enviar }: { nodo: Nodo; enviar: Dispatch<Accion> }) {
   const id = useId()
   const [habia] = useState(!!nodo.notas.trim())
   if (!habia) return null
-  if (!nodo.notas.trim()) return <p className="aparte" role="status" tabIndex={-1} ref={enfocar}>Instrucciones borradas.</p>
+  if (!nodo.notas.trim()) return <p className="aparte" role="status" tabIndex={-1} ref={(e) => e?.focus()}>Instrucciones borradas.</p>
   return (
     <div className="campo aparte">
       <label htmlFor={`${id}-notas`}>Instrucciones para la IA</label>
@@ -153,7 +205,7 @@ function Instrucciones({ nodo, enviar }: { nodo: Nodo; enviar: Dispatch<Accion> 
   )
 }
 
-function FormularioNodo({ nodo, flujo, enviar, problemas }: { nodo: Nodo; flujo: Flujo; enviar: Dispatch<Accion>; problemas: Problema[] }) {
+function FormularioNodo({ nodo, flujo, enviar, problemas, alEjecutar }: { nodo: Nodo; flujo: Flujo; enviar: Dispatch<Accion>; problemas: Problema[]; alEjecutar: () => void }) {
   const def = TIPOS[nodo.tipo]
   const deOrquestador = flujo.conexiones.some((c) => c.hasta === nodo.id && flujo.nodos.some((n) => n.id === c.desde && n.tipo === 'orquestador'))
   const datos: [string, string][] = [...(deOrquestador ? [['tarea', 'Tarea que le toca'] as [string, string]] : []), ['entrada', 'Lo que escribió la persona'], ['anterior', 'Resultado del paso anterior'],
@@ -163,10 +215,11 @@ function FormularioNodo({ nodo, flujo, enviar, problemas }: { nodo: Nodo; flujo:
       <header><Icono tipo={nodo.tipo} /><div><h2>{def.etiqueta}</h2><p>{def.resumen}</p></div></header>
       {problemas.length > 0 && <div className="pendiente-nodo"><strong>Qué falta aquí</strong><ul>{problemas.map((p, i) => <li key={i}>{p.mensaje}</li>)}</ul></div>}
       <CampoNombre nodo={nodo} nodos={flujo.nodos} enviar={enviar} />
-      {camposVisibles(nodo).map((c) => c.tipo === 'lista'
+      {nodo.tipo === 'inicio' && <button type="button" className="principal" onClick={alEjecutar}>Ejecutar</button>}
+      {nodo.tipo !== 'inicio' && camposVisibles(nodo).filter((c) => c.clave !== 'agente').map((c) => c.tipo === 'lista'
         ? <CampoLista key={c.clave} campo={c} rutas={nodo.tipo === 'rutas'} valor={String(nodo.config[c.clave])} poner={(elementos, escribiendo) => enviar({ tipo: 'cambiar', cambio: (f) => ponerLista(f, nodo.id, c.clave, elementos), grupo: escribiendo ? `${nodo.id} ${c.clave}` : undefined })} />
         : <CampoNodo key={c.clave} campo={c} sugerencias={c.clave === 'modelo' && nodo.config.proveedor === 'anthropic' ? 'modelos-anthropic' : undefined} valor={nodo.config[c.clave] ?? c.defecto} poner={(v, escribiendo) => enviar({ tipo: 'cambiar', cambio: (f) => ponerCampo(f, nodo.id, c.clave, v), grupo: escribiendo ? `${nodo.id} ${c.clave}` : undefined })} datos={datos} />)}
-      {nodo.tipo !== 'fin' && <Conectar nodo={nodo} flujo={flujo} enviar={enviar} />}
+      {nodo.tipo === 'modelo' && <CarpetaAgente nodo={nodo} enviar={enviar} />}
       <Instrucciones nodo={nodo} enviar={enviar} />
     </>
   )
@@ -223,7 +276,8 @@ function CampoNodo({ campo: c, valor, poner, datos, sugerencias }: { campo: Camp
       {c.tipo === 'opcion' && <select {...comun} value={valor} onChange={(ev) => poner(ev.target.value)}>{c.opciones?.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>}
       {c.tipo === 'texto' && <input {...comun} list={sugerencias} value={valor} placeholder={c.clave === 'modelo' ? 'Escribe el identificador' : undefined} maxLength={20_000} autoComplete="off" onChange={(ev) => poner(ev.target.value, true)} />}
       {c.tipo === 'parrafo' && <textarea {...comun} ref={area} rows={4} value={valor} maxLength={20_000} onChange={(ev) => poner(ev.target.value, true)} />}
-      {c.tipo === 'numero' && <input {...comun} type="number" min={c.min} max={c.max} value={borrador ?? valor} aria-invalid={malo}
+      {c.tipo === 'numero' && c.deslizador && <div className="deslizador"><input {...comun} type="range" min={c.min} max={c.max} step={1} value={Number(valor)} onChange={(ev) => poner(Number(ev.target.value))} /><output htmlFor={id}>{valor}</output></div>}
+      {c.tipo === 'numero' && !c.deslizador && <input {...comun} type="number" min={c.min} max={c.max} value={borrador ?? valor} aria-invalid={malo}
         onChange={(ev) => { setBorrador(ev.target.value); if (valido(ev.target.value)) poner(Number(ev.target.value), true) }} onBlur={() => setBorrador(undefined)} />}
       {malo && <small className="error" role="alert">Escribe un número entero entre {c.min} y {c.max}. Se conserva {valor}.</small>}
       {c.ayuda && <small id={`${id}-ayuda`}>{c.ayuda}</small>}

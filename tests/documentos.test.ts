@@ -299,8 +299,9 @@ test('una carpeta enorme se corta con un aviso', async (t) => {
   Object.assign(LIMITES, { vistos: 100, texto: 13 })
   assert.equal((await p.buscar('gato')).match(/^gato/gm)?.length, 2)
   assert.match(avisos(), /demasiado texto/)
-  Object.assign(LIMITES, { texto: 1000, bytes: 3 })
-  assert.equal(await p.buscar('gato'), '')
+  Object.assign(LIMITES, { texto: 1000, aviso: 3 })
+  assert.match(await p.buscar('gato'), /gato/)
+  assert.match(avisos(), /pesa .* Se lee igual/)
 })
 
 type Pagina = { estado?: number; cabeceras?: Record<string, string>; cuerpo?: string | Buffer; colgar?: boolean }
@@ -410,19 +411,19 @@ test('un enlace que no cambió no se descarga de nuevo, y sin conexión se usa l
 
 test('un enlace demasiado grande, lento o que da vueltas falla con un mensaje claro', async (t) => {
   const s = await sitios(t, {
-    '/grande': { cuerpo: 'x'.repeat(5000) }, '/bomba': { cabeceras: { 'content-encoding': 'gzip' }, cuerpo: zlib.gzipSync('x'.repeat(50_000)) }, '/lento': { colgar: true },
+    '/grande': { cuerpo: 'palabra '.repeat(800) }, '/bomba': { cabeceras: { 'content-encoding': 'gzip' }, cuerpo: zlib.gzipSync('x'.repeat(50_000)) }, '/lento': { colgar: true },
     '/vuelta': { estado: 301, cabeceras: { location: '/vuelta' } }, '/clave': { estado: 403 }, '/entrar': { estado: 302, cabeceras: { location: 'https://accounts.google.com/x' } }, '/archivo': { estado: 302, cabeceras: { location: 'file:///etc/passwd' } },
   })
   const p = await proyecto(t, { 'documentos/a.md': 'El gato.' })
   const { LIMITES } = (await import(p.modulo)) as Modulo
-  Object.assign(LIMITES, { bytes: 2000, espera: 400 })
-  for (const [ruta, mensaje] of [['grande', /ocupa más de/], ['bomba', /dañado o es demasiado grande/], ['lento', /tardó demasiado/], ['vuelta', /demasiadas veces/], ['clave', /no permite leerlo/], ['entrar', /pide iniciar sesión/], ['archivo', /no es una dirección pública/]] as const) {
+  Object.assign(LIMITES, { bytes: 2000, aviso: 2000, espera: 400 })
+  for (const [ruta, mensaje] of [['bomba', /dañado o es demasiado grande/], ['lento', /tardó demasiado/], ['vuelta', /demasiadas veces/], ['clave', /no permite leerlo/], ['entrar', /pide iniciar sesión/], ['archivo', /no es una dirección pública/]] as const) {
     await assert.rejects(p.buscar('x', `${s.base}/${ruta}`), mensaje, ruta)
   }
-  await assert.rejects(p.buscar('x', `${s.base}/grande`, 'nada'), /No pude leer ninguna[^]*grande[^]*No existe la carpeta «nada»/)
   const avisos = avisosDe(t)
+  assert.match(await p.buscar('palabra', `${s.base}/grande`), /palabra/)
+  assert.match(avisos(), /\/grande» pesa .* Se lee igual/)
   assert.match(await p.buscar('gato', `${s.base}/grande`, 'documentos'), /El gato/)
-  assert.match(avisos(), /grande»: ocupa más de .* Sigo con lo demás/)
 })
 
 test('el texto de una página se extrae sin etiquetas y sin congelarse', () => {

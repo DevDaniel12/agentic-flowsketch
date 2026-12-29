@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { EJEMPLOS, vacio } from '../shared/ejemplos.ts'
 import { type Flujo, type Problema } from '../shared/flujo.ts'
 import { abrirFlujo, dibujarFlujo, listarFlujos, mensajeDe, type Guardado } from './api.ts'
+import type { EleccionModelo } from './Panel.tsx'
 import { Icono } from './iconos.tsx'
 import { Miniatura } from './Miniatura.tsx'
 import { ListaProblemas } from './Panel.tsx'
@@ -45,7 +46,7 @@ const FORMAS: Record<string, string> = {
 }
 const MUESTRAS = EJEMPLOS.map((e) => ({ ...e, forma: FORMAS[e.titulo], flujo: e.crear() }))
 
-export function DialogoAbrir({ ia, elegir, describir, cerrar }: { ia: string | null | undefined | false; elegir: (f: Flujo, enDisco: boolean) => void; describir: () => void; cerrar: () => void }) {
+export function DialogoAbrir({ ia, elegir, describir, abrirCarpeta, cerrar }: { ia: string | null | undefined | false; elegir: (f: Flujo, enDisco: boolean) => void; describir: () => void; abrirCarpeta: () => Promise<void>; cerrar: () => void }) {
   const [guardados, setGuardados] = useState<Guardado[]>()
   const [abriendo, setAbriendo] = useState(false)
   const abierto = useAbierto()
@@ -67,6 +68,10 @@ export function DialogoAbrir({ ia, elegir, describir, cerrar }: { ia: string | n
         <button type="button" disabled={abriendo} onClick={() => elegir(vacio(), false)}>
           <span className="fila"><Icono tipo="inicio" /><Icono tipo="fin" /></span>
           <span><strong>Flujo en blanco</strong><small>Solo Inicio y Fin. Lo demás lo añades tú.</small></span>
+        </button>
+        <button type="button" disabled={abriendo} onClick={() => { setError(''); setAbriendo(true); void abrirCarpeta().catch((e) => setError(mensajeDe(e))).finally(() => { if (abierto.current) setAbriendo(false) }) }}>
+          <span className="fila"><Icono tipo="documentos" /></span>
+          <span><strong>Abrir una carpeta</strong><small>Carga el flujo y su resultado desde donde los guardaste.</small></span>
         </button>
       </div>
       <h3>Empieza con una de estas seis formas</h3>
@@ -110,7 +115,7 @@ export function DialogoDescartar({ nombre, guardar, avisar, seguir, cerrar }: { 
 }
 
 /** Mientras la IA dibuja, el diálogo impide editar: su respuesta reemplaza el dibujo entero. */
-export function DialogoDibujar({ flujo, alDibujar, cerrar }: { flujo: Flujo; alDibujar: (nuevo: Flujo, explicacion: string) => void; cerrar: () => void }) {
+export function DialogoDibujar({ flujo, eleccion, alDibujar, cerrar }: { flujo: Flujo; eleccion: EleccionModelo; alDibujar: (nuevo: Flujo, explicacion: string, peticion: string) => void; cerrar: () => void }) {
   const [peticion, setPeticion] = useState('')
   const [error, setError] = useState('')
   const [segundos, setSegundos] = useState<number>()
@@ -126,8 +131,9 @@ export function DialogoDibujar({ flujo, alDibujar, cerrar }: { flujo: Flujo; alD
     setSegundos(0)
     const reloj = setInterval(() => setSegundos(Math.round((Date.now() - inicio) / 1000)), 1000)
     try {
-      const r = await dibujarFlujo(flujo, peticion, signal)
-      if (!signal.aborted) alDibujar(r.flujo, r.explicacion)
+      const modelo = eleccion.proveedor === 'cursor' ? eleccion.modeloCursor : eleccion.proveedor === 'antigravity' ? eleccion.modeloAgy : eleccion.proveedor === 'claude-code' ? eleccion.modeloClaude : eleccion.modelo
+      const r = await dibujarFlujo(flujo, peticion, signal, { proveedor: eleccion.proveedor, modelo })
+      if (!signal.aborted) alDibujar(r.flujo, r.explicacion, peticion.trim())
     } catch (e) {
       if (!signal.aborted) setError(mensajeDe(e))
     } finally {

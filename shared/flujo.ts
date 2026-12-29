@@ -1,5 +1,5 @@
 // El modelo de un flujo. Lo comparten el editor y el servidor.
-import { revisarOrigen, separarOrigenes } from './origenes.ts'
+import { leerOrigen, revisarOrigen, separarOrigenes } from './origenes.ts'
 import { FORMATOS } from './salida.ts'
 
 export type Tipo = 'inicio' | 'prompt' | 'modelo' | 'documentos' | 'herramienta' | 'condicion' | 'rutas' | 'evaluador' | 'orquestador' | 'unir' | 'aprobacion' | 'fin'
@@ -10,7 +10,7 @@ export type Config = Record<string, Valor>
 export type Nodo = { id: string; tipo: Tipo; nombre: string; x: number; y: number; config: Config; notas: string }
 /** Los lados solo dicen por dónde se dibuja la línea. Sin ellos sale por la derecha y entra por la izquierda. */
 export type Conexion = { id: string; desde: string; salida: Salida; hasta: string; ladoDesde?: Lado; ladoHasta?: Lado }
-export type Flujo = { version: 1; id: string; nombre: string; langsmith: boolean; nodos: Nodo[]; conexiones: Conexion[] }
+export type Flujo = { version: 1; id: string; nombre: string; langsmith: boolean; nodos: Nodo[]; conexiones: Conexion[]; carpeta?: string; peticion?: string }
 export type Problema = { nodo?: string; mensaje: string }
 
 export type Campo = {
@@ -25,6 +25,8 @@ export type Campo = {
   opcional?: boolean
   min?: number
   max?: number
+  /** Un número que se elige con un deslizador. */
+  deslizador?: boolean
   visible?: (config: Config) => boolean
 }
 export type Definicion = {
@@ -38,19 +40,32 @@ export type Definicion = {
 
 const usaModelo = (visible?: Campo['visible']): Campo[] => [
   {
-    clave: 'proveedor', etiqueta: 'Proveedor', tipo: 'opcion', defecto: 'claude-code', visible,
-    ayuda: 'Claude Code usa la sesión de tu equipo, sin clave. Los demás necesitan una clave de pago.',
-    opciones: [['claude-code', 'Claude Code (tu suscripción)'], ['anthropic', 'Anthropic'], ['openai', 'OpenAI'], ['google', 'Google']],
+    clave: 'proveedor', etiqueta: 'Proveedor', tipo: 'opcion', defecto: 'cursor', visible,
+    ayuda: 'Cursor, Antigravity y Claude Code usan la sesión de tu equipo, sin clave de pago. Los demás necesitan una clave de pago.',
+    opciones: [['cursor', 'Cursor (tu sesión)'], ['antigravity', 'Antigravity (tu sesión)'], ['claude-code', 'Claude Code (tu suscripción)'], ['anthropic', 'Anthropic'], ['openai', 'OpenAI'], ['google', 'Google']],
   },
   {
     clave: 'modelo', etiqueta: 'Modelo', tipo: 'texto', defecto: 'claude-opus-5-6',
-    visible: (c) => c.proveedor !== 'claude-code' && (!visible || visible(c)),
+    visible: (c) => (c.proveedor === 'anthropic' || c.proveedor === 'openai' || c.proveedor === 'google') && (!visible || visible(c)),
     ayuda: 'El identificador exacto que usa tu proveedor.',
   },
   {
     clave: 'modeloClaude', etiqueta: 'Modelo', tipo: 'opcion', defecto: 'cuenta',
     visible: (c) => c.proveedor === 'claude-code' && (!visible || visible(c)),
     opciones: [['cuenta', 'El de tu cuenta'], ['haiku', 'Haiku'], ['sonnet', 'Sonnet'], ['opus', 'Opus'], ['fable', 'Fable (puede pedir créditos)']],
+  },
+  {
+    clave: 'modeloCursor', etiqueta: 'Modelo', tipo: 'opcion', defecto: 'grok-4.7-high',
+    visible: (c) => c.proveedor === 'cursor' && (!visible || visible(c)),
+    opciones: [['grok-4.7-high', 'Grok 4.7 High'], ['grok-4.7-medium', 'Grok 4.7 Medium'], ['grok-4.7-low', 'Grok 4.7 Low'], ['grok-4.7-xhigh', 'Grok 4.7 Extra High'], ['composer-2.5', 'Composer 2.5'], ['auto', 'El de Cursor'], ['cursor-grok-4.6-high', 'Grok 4.6']],
+  },
+  {
+    clave: 'modeloAgy', etiqueta: 'Modelo', tipo: 'opcion', defecto: 'gemini-helium-high',
+    visible: (c) => c.proveedor === 'antigravity' && (!visible || visible(c)),
+    opciones: [
+      ['gemini-helium-high', 'Gemini Helium High'], ['gemini-helium-xhigh', 'Gemini Helium Extra High'], ['gemini-helium-medium', 'Gemini Helium Medium'], ['gemini-helium-low', 'Gemini Helium Low'],
+      ['gemini-4-hydrogen-high', 'Gemini 4 Hydrogen High'], ['gemini-4-hydrogen-xhigh', 'Gemini 4 Hydrogen Extra High'], ['gemini-4-hydrogen-medium', 'Gemini 4 Hydrogen Medium'], ['gemini-4-hydrogen-low', 'Gemini 4 Hydrogen Low'],
+    ],
   },
 ]
 /** Si el nodo llama a un modelo. */
@@ -75,6 +90,7 @@ export const TIPOS: Record<Tipo, Definicion> = {
       ...usaModelo(),
       { clave: 'sistema', etiqueta: 'Cómo debe comportarse', tipo: 'parrafo', defecto: '', plantilla: true, opcional: true },
       { clave: 'mensaje', etiqueta: 'Mensaje', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true },
+      { clave: 'agente', etiqueta: 'Carpeta o enlace del agente', tipo: 'texto', defecto: '', opcional: true, ayuda: 'La ruta de una carpeta o un enlace donde están sus instrucciones y skills.' },
     ],
   },
   documentos: {
@@ -103,6 +119,10 @@ export const TIPOS: Record<Tipo, Definicion> = {
         clave: 'permisoWeb', etiqueta: 'Qué puede hacer', tipo: 'opcion', defecto: 'leer', visible: servicioEs('web'),
         opciones: [['leer', 'Abrir y leer páginas'], ['todo', 'También pulsar y escribir']],
         ayuda: 'Pulsar y escribir siempre piden tu aprobación al ejecutar.',
+      },
+      {
+        clave: 'navegadores', etiqueta: 'Navegadores', tipo: 'numero', defecto: 1, min: 1, max: 10, deslizador: true, visible: servicioEs('web'),
+        ayuda: 'Cuántos navegadores se despliegan. Con más de uno, varias páginas pueden abrirse a la vez.',
       },
       { clave: 'instruccion', etiqueta: 'Qué debe hacer', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true },
       ...usaModelo(),
@@ -215,6 +235,7 @@ export function leerFlujo(dato: unknown): Flujo {
     const recibido = objeto(n.config ?? {}, `La configuración de «${id}»`)
     const config = configInicial(tipo)
     if (tipo === 'documentos' && recibido.origen === undefined) recibido.origen = recibido.carpeta // Nombre anterior del campo.
+    if (tipo === 'modelo' && !String(recibido.agente ?? '').trim() && typeof f.agente === 'string') recibido.agente = f.agente
     for (const c of TIPOS[tipo].campos) {
       const valor = recibido[c.clave]
       if (valor === undefined) continue
@@ -259,7 +280,15 @@ export function leerFlujo(dato: unknown): Flujo {
   })
   const id = texto(f.id, 'El id del flujo', 64)
   if (!/^[\w-]+$/.test(id)) throw new Aviso('El id del flujo no es válido.')
-  return { version: 1, id, nombre: texto(f.nombre, 'El nombre del flujo', 80).trim(), langsmith: f.langsmith === true, nodos, conexiones }
+  const ruta = (v: unknown, que: string) => {
+    if (v === undefined || v === '') return undefined
+    const t = texto(v, que, 500).trim()
+    if (!/^([a-zA-Z]:[\\/]|\/)/.test(t) || t.includes('\0') || t.split(/[\\/]/).includes('..')) throw new Aviso(`${que} no es una carpeta válida.`)
+    return t
+  }
+  const carpeta = ruta(f.carpeta, 'La carpeta del flujo')
+  const peticion = f.peticion === undefined || f.peticion === '' ? undefined : texto(f.peticion, 'La petición', 10_000).trim()
+  return { version: 1, id, nombre: texto(f.nombre, 'El nombre del flujo', 80).trim(), langsmith: f.langsmith === true, nodos, conexiones, ...(carpeta ? { carpeta } : {}), ...(peticion ? { peticion } : {}) }
 }
 
 // Cada parte empieza y acaba en un carácter que no es espacio: así un texto con miles de espacios no la hace lenta.
@@ -404,10 +433,25 @@ function revisarCaminos(f: Flujo): Problema[] {
   for (const id of esperas.keys()) if (recorrer(espera(id), espera).has(id)) p.push({ nodo: id, mensaje: `${nombre(id)} y otro nodo Unir se esperarían el uno al otro. Junta sus caminos en un solo nodo Unir.` })
 
   const web = f.nodos.filter((n) => n.tipo === 'herramienta' && n.config.servicio === 'web').map((n) => n.id)
+  const navegadoresDe = (id: string) => Math.max(1, Number(nodos.get(id)!.config.navegadores) || 1)
   web.forEach((a, i) => {
-    if (trabaja.has(a) && aLaVez.get(a)!.has(a)) p.push({ nodo: a, mensaje: `${nombre(a)} haría varias tareas a la vez y solo hay un navegador. Deja en 1 las tareas como máximo o usa otro nodo.` })
-    for (const b of web.slice(i + 1)) if (aLaVez.get(a)!.has(b)) p.push({ nodo: b, mensaje: `${nombre(a)} y ${nombre(b)} usarían a la vez el mismo navegador. Pon uno detrás de otro.` })
+    if (trabaja.has(a) && aLaVez.get(a)!.has(a)) {
+      const jefe = nodos.get(entradas(a).find((c) => nodos.get(c.desde)!.tipo === 'orquestador')!.desde)!
+      const maximo = Number(jefe.config.maximo)
+      const hay = navegadoresDe(a)
+      if (hay < maximo) p.push({ nodo: a, mensaje: hay === 1 ? `${nombre(a)} haría varias tareas a la vez y solo hay un navegador. Deja en 1 las tareas como máximo o usa otro nodo.` : `${nombre(a)} haría hasta ${maximo} tareas a la vez y hay ${hay} navegadores. Sube «Navegadores» o baja las tareas como máximo.` })
+    }
+    for (const b of web.slice(i + 1)) if (aLaVez.get(a)!.has(b)) {
+      const hay = Math.max(navegadoresDe(a), navegadoresDe(b))
+      if (hay < 2) p.push({ nodo: b, mensaje: `${nombre(a)} y ${nombre(b)} usarían a la vez el mismo navegador. Pon uno detrás de otro.` })
+    }
   })
+  // Tres nodos web a la vez necesitan tres navegadores, aunque cada pareja quepa en dos.
+  for (const a of web) {
+    const grupo = web.filter((b) => b === a || aLaVez.get(a)!.has(b))
+    const hay = Math.max(...grupo.map(navegadoresDe))
+    if (grupo.length > hay && hay >= 2 && grupo[0] === a) p.push({ nodo: a, mensaje: `${grupo.map(nombre).join(', ')} usarían a la vez ${grupo.length} navegadores y hay ${hay}. Sube «Navegadores» o ponlos uno detrás de otro.` })
+  }
 
   if (limitePasos(f) > PASOS + MAX_CORRECCIONES) {
     const mayor = f.nodos.filter((n) => n.tipo === 'evaluador' && alcanza.get(n.id)!.has(n.id)).reduce((a, b) => (Number(b.config.intentos) > Number(a.config.intentos) ? b : a))
@@ -479,6 +523,15 @@ export function revisarFlujo(f: Flujo): Problema[] {
     }
     if (f.conexiones.some((c) => c.desde === n.id && !salidasDe(n).some(([s]) => s === c.salida))) p.push({ nodo: n.id, mensaje: `«${n.nombre}» tiene una conexión desde una salida que ya no existe. Bórrala.` })
     if (n.tipo === 'documentos') for (const o of separarOrigenes(String(n.config.origen))) { const mensaje = revisarOrigen(o); if (mensaje) p.push({ nodo: n.id, mensaje }) }
+    if (n.tipo === 'modelo') {
+      const agente = String(n.config.agente ?? '').trim()
+      if (agente) {
+        const origen = leerOrigen(agente)
+        if (typeof origen === 'string') p.push({ nodo: n.id, mensaje: origen })
+        else if (origen.tipo === 'carpeta' && !origen.absoluta) p.push({ nodo: n.id, mensaje: `En «${n.nombre}» escribe la ruta completa de la carpeta del agente, o un enlace.` })
+        else if (origen.tipo === 'drive') p.push({ nodo: n.id, mensaje: `En «${n.nombre}» usa la ruta de una carpeta o un enlace público, no uno de Drive.` })
+      }
+    }
   }
 
   if (inicios.length === 1) {

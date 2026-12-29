@@ -1,5 +1,5 @@
 // Lee documentos de Google Drive con la cuenta que conectaste. Solo lectura.
-import { avisar, avisarOmitidos, avisarSiCortada, cortarHoja, esDocumento, esOculto, esTipoDocumento, FORMATOS, LIMITES, mensajeDe, omitir, SinConexion, textoDeArchivo, type EnDrive, type Omitidos } from './documentos.ts'
+import { avisar, avisarOmitidos, avisarSiCortada, avisarSiPesado, cortarHoja, esDocumento, esOculto, esTipoDocumento, FORMATOS, LIMITES, mensajeDe, omitir, SinConexion, textoDeArchivo, type EnDrive, type Omitidos } from './documentos.ts'
 import { google } from './google.ts'
 
 const API = 'https://www.googleapis.com/drive/v3/files'
@@ -31,7 +31,7 @@ async function textoDe(a: Archivo): Promise<string> {
     const texto = await (await pedir(`/${a.id}/export?mimeType=${encodeURIComponent(formato)}`)).text()
     return formato === 'text/csv' ? cortarHoja(texto) : texto
   }
-  if (Number(a.size ?? 0) > LIMITES.bytes) throw new Error(`ocupa más de ${LIMITES.bytes / 1e6} MB`)
+  avisarSiPesado(a.name, Number(a.size ?? 0))
   const r = await pedir(`/${a.id}?alt=media&supportsAllDrives=true`)
   return textoDeArchivo(a.name, new Uint8Array(await r.arrayBuffer()), a.mimeType)
 }
@@ -71,7 +71,9 @@ export async function leerDrive(id: string, previos: Record<string, EnDrive | un
   const leidos: Record<string, EnDrive> = {}
   const omitidos: Omitidos = new Map()
   let total = 0
+  let pesoCarpeta = 0
   for (const a of esCarpeta ? await listar(id, omitidos) : [raiz]) {
+    pesoCarpeta += Number(a.size ?? 0)
     const previo = previos[a.id]
     let texto: string
     try {
@@ -92,6 +94,7 @@ export async function leerDrive(id: string, previos: Record<string, EnDrive | un
     if (!texto.trim()) avisar(`«${a.name}» no tiene texto que leer. Si es un PDF escaneado, pásale antes un OCR.`)
     leidos[a.id] = { nombre: a.name, modificado: a.modifiedTime, texto }
   }
+  if (esCarpeta) avisarSiPesado(raiz.name, pesoCarpeta)
   avisarOmitidos(omitidos, `la carpeta de Drive «${raiz.name}»`)
   return leidos
 }

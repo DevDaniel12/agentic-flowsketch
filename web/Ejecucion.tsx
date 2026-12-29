@@ -35,14 +35,15 @@ function Texto({ texto }: { texto: string }) {
   })}</div>
 }
 
-function Resultado({ entrega: { titulo, formato, texto, archivo, aviso }, proyecto, solo }: { entrega: Entrega; proyecto: string; solo: boolean }) {
+function Resultado({ entrega: { titulo, formato, texto, archivo, aviso }, proyecto, carpeta, solo }: { entrega: Entrega; proyecto: string; carpeta?: string; solo: boolean }) {
+  const descarga = archivo ? (carpeta ? `/api/resultados-en?carpeta=${encodeURIComponent(carpeta)}&archivo=${encodeURIComponent(archivo)}` : `/api/resultados/${proyecto}/${archivo}`) : ''
   return (
     <section className="resultado" aria-label={titulo}>
       <header>
         <h3>{solo ? 'Resultado' : titulo}</h3>
         <span className="formato">{FORMATOS.find(([f]) => f === formato)![1]}</span>
         <Copiar texto={texto} que="resultado" />
-        {archivo && <a className="boton principal" href={`/api/resultados/${proyecto}/${archivo}`} download>Descargar</a>}
+        {archivo && <a className="boton principal" href={descarga} download>Descargar</a>}
       </header>
       {aviso && <p className="aviso-error">{aviso}</p>}
       {formato === 'codigo' || formato === 'json' ? <pre tabIndex={0}>{texto}</pre> : formato === 'tabla' ? <Tabla filas={leerCsv(texto)} /> : <Texto texto={texto} />}
@@ -75,9 +76,9 @@ function Archivos({ flujo }: { flujo: Flujo }) {
   }
   return carpetas.length || error ? (
     <div className="archivos-flujo">
-      {carpetas.map(({ carpeta, archivos }) => (
+      {carpetas.map(({ carpeta, archivos, aviso }) => (
         <div key={carpeta} className="suelta" onDragOver={(ev) => { if (ev.dataTransfer.types.includes('Files')) ev.preventDefault() }} onDrop={(ev) => { ev.preventDefault(); void subir(carpeta, [...ev.dataTransfer.files]) }}>
-          <span><strong>{carpeta}</strong><small role="status">{subiendo ? 'Añadiendo…' : archivos.length ? `${archivos.length === 1 ? '1 documento' : `${archivos.length} documentos`}: ${archivos.slice(0, 4).join(', ')}${archivos.length > 4 ? '…' : ''}` : 'Sin documentos todavía. Añádelos o suéltalos aquí.'}</small></span>
+          <span><strong>{carpeta}</strong><small role="status">{subiendo ? 'Añadiendo…' : archivos.length ? `${archivos.length === 1 ? '1 documento' : `${archivos.length} documentos`}: ${archivos.slice(0, 4).join(', ')}${archivos.length > 4 ? '…' : ''}` : 'Sin documentos todavía. Añádelos o suéltalos aquí.'}</small>{aviso && <small role="status">{aviso}</small>}</span>
           <label className="boton">Añadir documentos<input type="file" multiple disabled={subiendo} accept=".pdf,.docx,.pptx,.md,.markdown,.txt,.csv" onChange={(ev) => { const a = [...ev.target.files!]; ev.target.value = ''; void subir(carpeta, a) }} /></label>
         </div>
       ))}
@@ -87,6 +88,17 @@ function Archivos({ flujo }: { flujo: Flujo }) {
 }
 
 const AVISO_GOOGLE = 'La página de Google se abre en otra pestaña. Al terminar, el flujo sigue solo.'
+
+/** Qué sesión o clave usa el flujo, según los proveedores de sus nodos con IA. */
+function ayudaProveedor(flujo: Flujo): string {
+  const proveedores = [...new Set(flujo.nodos.filter(usaIA).map((n) => String(n.config.proveedor)))]
+  if (!proveedores.length) return ''
+  if (proveedores.length > 1) return ' Usa la sesión o la clave del proveedor elegido.'
+  if (proveedores[0] === 'cursor') return ' Usa la sesión de Cursor.'
+  if (proveedores[0] === 'antigravity') return ' Usa la sesión de Antigravity.'
+  if (proveedores[0] === 'claude-code') return ' Usa tu suscripción de Claude.'
+  return ''
+}
 
 /** La franja bajo el lienzo donde se ejecuta el flujo. */
 export function PanelEjecucion({ control, flujo }: { control: Control; flujo: Flujo }) {
@@ -108,13 +120,16 @@ export function PanelEjecucion({ control, flujo }: { control: Control; flujo: Fl
     return () => clearInterval(reloj)
   }, [fase])
   if (!ejecucion) return null
-  const { marcha, proyecto, avisos, google, error, entregas, cambiados } = ejecucion
-  const correr = (reconectar = false) => { if (entrada.trim()) void control.correr(entrada, reconectar) }
+  const { marcha, proyecto, avisos, google, error, entregas, cambiados, reanudar } = ejecucion
+  const soloEjecutar = !!flujo.peticion
+  const textoInicio = (flujo.peticion || entrada).trim()
+  const correr = (reconectar = false) => { if (textoInicio) void control.correr(textoInicio, reconectar) }
+  const seguir = () => { if (reanudar?.entrada) void control.correr(reanudar.entrada, false, true) }
   const trabajando = flujo.nodos.filter((n) => marcha.nodos[n.id] === 'trabaja').map((n) => `«${n.nombre}»`)
   // Lo que quiere hacer una herramienta se muestra tal cual, sin dar formato: es lo que de verdad se hará.
   const deNodo = aprobacion && flujo.nodos.some((n) => n.tipo === 'aprobacion' && n.nombre === aprobacion.titulo && marcha.nodos[n.id] === 'espera')
   const titulo = {
-    preparando: 'Preparando el flujo…', cambiados: 'Editaste el código a mano', pregunta: 'Listo para ejecutar', lista: 'Listo', error: error?.alPreparar ? 'No se pudo preparar' : 'El flujo se detuvo',
+    preparando: 'Preparando el flujo…', cambiados: 'Editaste el código a mano', pregunta: reanudar ? '¿Continuar por donde se dejó?' : !proyecto && !soloEjecutar ? String(flujo.nodos.find((n) => n.tipo === 'inicio')?.config.pregunta ?? '¿Qué necesitas?') : 'Listo para ejecutar', lista: 'Listo', error: error?.alPreparar ? 'No se pudo preparar' : 'El flujo se detuvo',
     marcha: google ? 'Conecta tu cuenta de Google' : aprobacion ? `Tu decisión: ${aprobacion.titulo}` : trabajando.length ? `Trabajando: ${trabajando.join(', ')}` : 'En marcha…',
   }[ejecucion.fase]
 
@@ -123,7 +138,7 @@ export function PanelEjecucion({ control, flujo }: { control: Control; flujo: Fl
       <header>
         <h2 id={id} ref={cabeza} tabIndex={-1} role={fase === 'marcha' || fase === 'preparando' ? 'status' : undefined}>{titulo}</h2>
         {fase === 'marcha' && <><span className="tenue">{segundos} s</span><button type="button" onClick={control.detener}>Detener</button></>}
-        {(fase === 'lista' || (fase === 'error' && !error?.alPreparar)) && <button type="button" onClick={control.detener}>Ejecutar otra vez</button>}
+        {(fase === 'lista' || (fase === 'error' && !error?.alPreparar)) && <button type="button" onClick={() => control.pedir(flujo)}>Ejecutar otra vez</button>}
         {fase !== 'marcha' && <button type="button" className="cerrar" aria-label="Cerrar la ejecución" onClick={control.cerrar}>×</button>}
       </header>
       <div className="ejecucion-cuerpo">
@@ -134,18 +149,24 @@ export function PanelEjecucion({ control, flujo }: { control: Control; flujo: Fl
             <div className="acciones"><button type="button" onClick={() => void control.usarComoEsta()}>Ejecutar con mis cambios</button><button type="button" className="principal" onClick={() => void control.preparar(true)}>Guardar copia y crear de nuevo</button></div>
           </>
         )}
-        {fase === 'pregunta' && (
+        {fase === 'pregunta' && reanudar && (
+          <>
+            <p>Este flujo se quedó a medias{reanudar.hechos.length ? ` después de ${reanudar.hechos.length === 1 ? 'un paso' : `${reanudar.hechos.length} pasos`}` : ''}. ¿Quieres continuar por donde se dejó?</p>
+            <div className="acciones"><button type="button" onClick={() => void control.olvidar(flujo)}>Empezar de nuevo</button><button type="button" className="principal" onClick={seguir}>Continuar</button></div>
+          </>
+        )}
+        {fase === 'pregunta' && !reanudar && (
           <form onSubmit={(ev) => { ev.preventDefault(); correr() }}>
             {proyecto?.respaldo && <div className="ruta"><span>Lo que editaste a mano está en <code>{proyecto.respaldo}</code></span><Copiar texto={proyecto.respaldo} que="carpeta de la copia" /></div>}
-            <Archivos flujo={ejecucion.flujo!} />
+            {proyecto && <Archivos flujo={ejecucion.flujo!} />}
             <div className="entrada">
-              <label htmlFor={`${id}-entrada`}>{String(flujo.nodos.find((n) => n.tipo === 'inicio')?.config.pregunta ?? '')}</label>
+              {soloEjecutar ? <p>El flujo ya sabe qué hacer con lo que pediste.</p> : <label htmlFor={`${id}-entrada`}>{String(flujo.nodos.find((n) => n.tipo === 'inicio')?.config.pregunta ?? '')}</label>}
               <div>
-                <textarea id={`${id}-entrada`} ref={cuadro} rows={2} value={entrada} onChange={(ev) => setEntrada(ev.target.value)}
-                  onKeyDown={(ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.nativeEvent.isComposing) { ev.preventDefault(); correr() } }} aria-describedby={`${id}-ayuda`} />
-                <button type="submit" className="principal" disabled={!entrada.trim()}>Ejecutar</button>
+                {!soloEjecutar && <textarea id={`${id}-entrada`} ref={cuadro} rows={2} value={entrada} onChange={(ev) => setEntrada(ev.target.value)}
+                  onKeyDown={(ev) => { if (ev.key === 'Enter' && !ev.shiftKey && !ev.nativeEvent.isComposing) { ev.preventDefault(); correr() } }} aria-describedby={`${id}-ayuda`} />}
+                <button type="submit" className="principal" disabled={!textoInicio}>Ejecutar</button>
               </div>
-              <small id={`${id}-ayuda`}>Intro para ejecutar, Mayús+Intro para otra línea.{flujo.nodos.some((n) => usaIA(n) && n.config.proveedor === 'claude-code') && ' Usa tu suscripción de Claude.'}</small>
+              {!soloEjecutar && <small id={`${id}-ayuda`}>Intro para ejecutar, Mayús+Intro para otra línea.{ayudaProveedor(flujo)}</small>}
             </div>
           </form>
         )}
@@ -162,10 +183,11 @@ export function PanelEjecucion({ control, flujo }: { control: Control; flujo: Fl
             <div className="acciones">
               {error!.google && <button type="button" onClick={() => correr(true)}>Conectar otra vez con Google</button>}
               {error!.alPreparar && <button type="button" className="principal" onClick={() => void control.preparar()}>Reintentar</button>}
+              {!error!.alPreparar && reanudar?.entrada && <button type="button" className="principal" onClick={seguir}>Continuar por donde se dejó</button>}
             </div>
           </>
         )}
-        {fase === 'lista' && entregas.map((e, i) => <Resultado key={i} entrega={e} proyecto={nombreArchivo(ejecucion.flujo!.nombre)} solo={entregas.length === 1} />)}
+        {fase === 'lista' && entregas.map((e, i) => <Resultado key={i} entrega={e} proyecto={nombreArchivo(ejecucion.flujo!.nombre)} carpeta={ejecucion.flujo?.carpeta} solo={entregas.length === 1} />)}
         {avisos.length > 0 && <details className="avisos"><summary>Lo que fue contando el flujo ({avisos.length})</summary><ul>{avisos.map((a, i) => <li key={i}>{a}</li>)}</ul></details>}
         {proyecto && fase !== 'marcha' && (
           <details>

@@ -67,7 +67,7 @@ export async function sinEnlaces(carpeta: string, ruta: string): Promise<void> {
 // Solo rutas como las que crea FlowSketch: sin «..», sin unidad, sin barras invertidas y sin puntos o espacios finales.
 const RUTA = /^\.?[\w-]+(\.[\w-]+)*(\/\.?[\w-]+(\.[\w-]+)*)*$/
 // Lo que es de la persona, o de otros programas, nunca lo escribe FlowSketch: un registro que lo incluya es falso.
-const AJENA = /(^|\/)(\.env(?!\.example$)[^/]*|\.credenciales|\.git|\.respaldo|node_modules)(\/|$)/i
+const AJENA = /(^|\/)(\.env(?!\.example$)[^/]*|\.credenciales|\.ejecucion|\.git|\.respaldo|node_modules)(\/|$)/i
 
 /** Lee el registro de lo que FlowSketch escribió. Puede venir de otra persona: no se confía en sus rutas. */
 async function leerRegistro(carpeta: string, f: Flujo): Promise<Registro> {
@@ -88,9 +88,12 @@ async function leerRegistro(carpeta: string, f: Flujo): Promise<Registro> {
   return { flujo: r.flujo, archivos: r.archivos }
 }
 
+/** Dónde vive el proyecto: la carpeta elegida, o la del nombre dentro de FlowSketch. */
+export const rutaProyecto = (f: Flujo, base: string) => f.carpeta ? f.carpeta : path.join(base, nombreArchivo(f.nombre))
+
 /** La carpeta de un proyecto ya creado, si es la de este flujo. */
 export async function carpetaDe(f: Flujo, base: string): Promise<string> {
-  const carpeta = path.join(base, nombreArchivo(f.nombre))
+  const carpeta = rutaProyecto(f, base)
   await sinEnlaces(carpeta, REGISTRO)
   if (!nombreArchivo(f.nombre) || !existsSync(path.join(carpeta, REGISTRO))) throw new Aviso('Este flujo todavía no tiene código. Créalo primero.')
   await leerRegistro(carpeta, f)
@@ -99,7 +102,7 @@ export async function carpetaDe(f: Flujo, base: string): Promise<string> {
 
 /** Los archivos que no están como los dejó FlowSketch ni como los va a dejar: alguien los editó. No escribe nada. */
 export async function buscarCambios(f: Flujo, archivos: Record<string, string>, base = path.join(RAIZ, 'proyectos')): Promise<{ carpeta: string; anterior: Registro; cambiados: string[] }> {
-  const carpeta = path.join(base, nombreArchivo(f.nombre))
+  const carpeta = rutaProyecto(f, base)
   await sinEnlaces(carpeta, REGISTRO)
   await sinEnlaces(carpeta, '.respaldo')
   const anterior = await leerRegistro(carpeta, f)
@@ -148,5 +151,7 @@ export async function guardarProyecto(f: Flujo, archivos: Record<string, string>
     throw error
   }
   await anotar()
+  const distinto = Object.entries(archivos).some(([ruta, texto]) => anterior.archivos[ruta] !== huella(texto))
+  if (distinto) await rm(path.join(carpeta, '.ejecucion'), { recursive: true, force: true }).catch(() => {})
   return { carpeta, ...(cambiados.length ? { respaldo } : {}) }
 }
