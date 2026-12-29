@@ -102,14 +102,26 @@ async function pedir(url: string, opciones: RequestInit): Promise<Response> {
   }
 }
 
-/** Una petición a Google. Nunca se repite sola. Si falla, la persona lo ve en la terminal aunque la IA no lo cuente. */
+const lecturaGoogle = (opciones: RequestInit) => !opciones.method || String(opciones.method).toUpperCase() === 'GET'
+const temporalGoogle = (error: unknown) => error instanceof FalloGoogle && (error.dudoso || /temporal|límite de uso|tardó demasiado|No se pudo hablar/.test(error.message))
+
+/** Una petición a Google. Las lecturas se reintentan si el fallo es pasajero. Un envío o un cambio nunca se repite solo. */
 export async function google(url: string, opciones: RequestInit = {}): Promise<Response> {
-  try {
-    return await pedir(url, opciones)
-  } catch (error) {
-    console.error(`\nAviso: ${(error as Error).message}`)
-    throw error
+  const intentos = lecturaGoogle(opciones) ? 3 : 1
+  let ultimo: unknown
+  for (let i = 0; i < intentos; i++) {
+    try {
+      return await pedir(url, opciones)
+    } catch (error) {
+      ultimo = error
+      if (i === intentos - 1 || !temporalGoogle(error)) {
+        console.error(`\nAviso: ${(error as Error).message}`)
+        throw error
+      }
+      await new Promise((listo) => setTimeout(listo, 400 * (i + 1)))
+    }
   }
+  throw ultimo
 }
 
 const dudas: string[] = []

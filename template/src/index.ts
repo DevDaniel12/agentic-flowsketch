@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline'
 import { Command, GraphRecursionError, INTERRUPT, isInterrupted } from '@langchain/langgraph'
 import type { Peticion } from './lib/aprobacion.ts'
 import { CARPETA, entregar } from './lib/salida.ts'
-import { cerrar, FORMATOS, grafo, MAX_PASOS, PREGUNTA } from './grafo.ts'
+import { cerrar, FORMATOS, grafo, MAX_PASOS, PREGUNTA, preparar as prepararNavegadores } from './grafo.ts'
 
 // Un correo o una página no puede usar códigos de terminal para ocultar lo que se aprueba.
 const limpio = (t: string) => t.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '')
@@ -48,6 +48,7 @@ process.on('SIGINT', detener)
 
 async function ejecutar(): Promise<string> {
   const entrada = process.argv.slice(2).join(' ') || (await leer(`${PREGUNTA}\n> `))
+  await prepararNavegadores()
   const config = { configurable: { thread_id: crypto.randomUUID() }, recursionLimit: MAX_PASOS, signal: parada.signal }
   let estado = await grafo.invoke({ entrada }, config)
   while (isInterrupted<Peticion>(estado)) {

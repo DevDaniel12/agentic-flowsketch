@@ -274,7 +274,7 @@ async function pedir(url: URL, condicion: http.OutgoingHttpHeaders): Promise<Res
 }
 
 /** Lee un enlace público y revisa cada redirección. Devuelve `previo` si el sitio dice que no cambió. */
-async function descargar(enlace: string, previo?: DeEnlace): Promise<DeEnlace> {
+async function descargarUna(enlace: string, previo?: DeEnlace): Promise<DeEnlace> {
   let url = new URL(enlace)
   for (let saltos = 0; saltos <= 5; saltos++) {
     if (url.hostname === 'accounts.google.com') throw new Error('pide iniciar sesión. Usa un enlace que se pueda abrir sin cuenta')
@@ -295,6 +295,21 @@ async function descargar(enlace: string, previo?: DeEnlace): Promise<DeEnlace> {
     return { direccion: url.href, etag: cabeceras.etag, fecha: Date.parse(fecha ?? '') > 0 ? fecha : undefined, texto }
   }
   throw new Error('redirige demasiadas veces')
+}
+
+/** Una lectura de enlace se reintenta si el fallo es pasajero. Un 404 o un permiso denegado no se reintenta. */
+async function descargar(enlace: string, previo?: DeEnlace): Promise<DeEnlace> {
+  let ultimo: unknown
+  for (let i = 0; i < 3; i++) {
+    try {
+      return await descargarUna(enlace, previo)
+    } catch (error) {
+      ultimo = error
+      if (!(error instanceof SinConexion) || i === 2) throw error
+      await new Promise((listo) => setTimeout(listo, 400 * (i + 1)))
+    }
+  }
+  throw ultimo
 }
 
 async function textoDeRespuesta(url: URL, cabeceras: http.IncomingHttpHeaders, recibido: Buffer): Promise<string> {

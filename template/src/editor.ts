@@ -2,7 +2,7 @@
 import { Command, GraphRecursionError } from '@langchain/langgraph'
 import type { Peticion } from './lib/aprobacion.ts'
 import { entregar } from './lib/salida.ts'
-import { cerrar, FORMATOS, grafo, MAX_PASOS } from './grafo.ts'
+import { cerrar, FORMATOS, grafo, MAX_PASOS, preparar as prepararNavegadores } from './grafo.ts'
 
 const decir = (mensaje: object) => new Promise<void>((listo) => { if (process.connected) process.send!(mensaje, () => listo()); else listo() })
 
@@ -24,6 +24,7 @@ process.on('message', (m: { tipo: string; entrada?: string; hilo?: string; conti
 
 async function ejecutar(): Promise<void> {
   const pedido = await entrada
+  await prepararNavegadores()
   const config = { configurable: { thread_id: pedido.hilo }, recursionLimit: MAX_PASOS, signal: parada.signal }
   const correr = async (dato: unknown) => {
     for await (const paso of await grafo.stream(dato as never, { ...config, streamMode: 'custom' })) await decir(paso as object)

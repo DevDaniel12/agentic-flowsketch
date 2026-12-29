@@ -100,6 +100,8 @@ test('si se detiene, al continuar no repite los pasos ya hechos', { timeout: 120
   const avance = await json('/api/avance', { flujo: f })
   assert.equal(avance.dato.hay, true, JSON.stringify(avance.dato))
   assert.ok(avance.dato.hechos.includes('analizar'), JSON.stringify(avance.dato))
+  assert.equal(avance.dato.ultimo?.id, 'analizar', JSON.stringify(avance.dato))
+  assert.equal(avance.dato.parado?.id, 'redactar', JSON.stringify(avance.dato))
   const r = await pedir('/api/ejecutar', { flujo: f, continuar: true })
   assert.equal(r.status, 200, await (r.status === 200 ? '' : r.text()))
   const sucesos: Suceso[] = []

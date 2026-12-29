@@ -312,7 +312,7 @@ function interpretar(d: unknown, actual: Flujo, peticion: string): { flujo: Fluj
     return { desde: c.desde, salida, hasta: c.hasta, ladoDesde: previa?.ladoDesde, ladoHasta: previa?.ladoHasta }
   })
 
-  const leido = leerFlujo({ version: 1, id: actual.id, langsmith: actual.langsmith, nombre: d.nombre, nodos, conexiones })
+  const leido = leerFlujo({ version: 1, id: actual.id, langsmith: actual.langsmith, vueltas: actual.vueltas, nombre: d.nombre, nodos, conexiones })
   const flujo = leerFlujo(colocar(leido, new Set(leido.nodos.filter((n) => !previos.has(n.id)).map((n) => n.id))))
 
   // Lo que solo la persona puede dar no es un fallo de la IA: se revisa el resto como si ya estuviera.

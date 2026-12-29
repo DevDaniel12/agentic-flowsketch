@@ -21,6 +21,7 @@ export type Marcha = {
   activos: Record<string, number>
 }
 type Aprobacion = { id: string; titulo: string; detalle: string }
+export type RastroNodo = { id: string; nombre: string; accion: string; resultado?: string; estado: EstadoNodo }
 export type Ejecucion = {
   fase: 'preparando' | 'cambiados' | 'pregunta' | 'marcha' | 'lista' | 'error'
   marcha: Marcha
@@ -30,15 +31,33 @@ export type Ejecucion = {
   cambiados: string[]
   aprobaciones: Aprobacion[]
   avisos: string[]
+  rastros: RastroNodo[]
   entregas: Entrega[]
   /** Si hay una ejecución a medias, se puede seguir desde aquí. */
-  reanudar?: { entrada: string; hechos: string[] }
+  reanudar?: { entrada: string; hechos: string[]; ultimo?: { id: string; nombre: string; resultado: string }; parado?: { id: string; nombre: string } }
   google?: string
   error?: { mensaje: string; google?: boolean; alPreparar?: boolean }
 }
 
 const QUIETA: Marcha = { nodos: {}, lineas: {}, activos: {} }
-const NUEVA: Ejecucion = { fase: 'preparando', marcha: QUIETA, cambiados: [], aprobaciones: [], avisos: [], entregas: [] }
+const NUEVA: Ejecucion = { fase: 'preparando', marcha: QUIETA, cambiados: [], aprobaciones: [], avisos: [], rastros: [], entregas: [] }
+
+const anotarRastro = (rastros: RastroNodo[], s: Extract<Suceso, { tipo: 'nodo' }>, flujo?: Flujo): RastroNodo[] => {
+  const nombre = s.nombre || flujo?.nodos.find((n) => n.id === s.id)?.nombre || s.id
+  const accion = s.accion || `Ejecuta «${nombre}»`
+  const estado: EstadoNodo = s.estado === 'empieza' ? 'trabaja' : s.estado === 'termina' ? 'hecho' : s.estado
+  const actual: RastroNodo = { id: s.id, nombre, accion, estado, ...(s.estado === 'termina' && s.resultado !== undefined ? { resultado: s.resultado } : {}) }
+  const i = rastros.findIndex((r) => r.id === s.id)
+  if (i < 0) return [...rastros, actual]
+  const previo = rastros[i]!
+  const copia = rastros.slice()
+  if (s.estado === 'empieza') copia[i] = { ...actual, resultado: previo.resultado, estado: previo.estado === 'falla' ? 'falla' : 'trabaja' }
+  else if (s.estado === 'termina') copia[i] = { ...previo, ...actual, estado: previo.estado === 'falla' ? 'falla' : 'hecho', resultado: actual.resultado ?? previo.resultado }
+  else copia[i] = { ...previo, ...actual, estado: s.estado === 'falla' || previo.estado === 'falla' ? 'falla' : actual.estado, resultado: actual.resultado ?? previo.resultado }
+  return copia
+}
+
+const cerrarRastros = (rastros: RastroNodo[]): RastroNodo[] => rastros.map((r) => (r.estado === 'trabaja' || r.estado === 'espera' ? { ...r, estado: 'falla' } : r))
 
 /** El dibujo después de un suceso de un nodo. */
 export function avanzar(m: Marcha, s: Extract<Suceso, { tipo: 'nodo' }>): Marcha {
@@ -63,22 +82,31 @@ function seguir(e: Ejecucion | undefined, p: Paso): Ejecucion | undefined {
   if (p.tipo === 'cerrar') return undefined
   if (p.tipo === 'preparar') return { ...NUEVA, flujo: e?.flujo }
   if (p.tipo === 'pedir') return { ...NUEVA, fase: 'pregunta', flujo: p.flujo }
-  if (p.tipo === 'ofrecer') return { ...NUEVA, fase: 'pregunta', flujo: p.flujo, reanudar: { entrada: p.avance.entrada, hechos: p.avance.hechos } }
+  if (p.tipo === 'ofrecer') return { ...NUEVA, fase: 'pregunta', flujo: p.flujo, reanudar: { entrada: p.avance.entrada, hechos: p.avance.hechos, ultimo: p.avance.ultimo, parado: p.avance.parado } }
   if (!e) return e
   switch (p.tipo) {
     case 'preparado': return 'cambiados' in p.codigo ? { ...e, fase: 'cambiados', cambiados: p.codigo.cambiados } : { ...e, fase: 'pregunta', proyecto: p.codigo, flujo: p.flujo }
     case 'usarComoEsta': return { ...e, fase: 'pregunta', flujo: p.flujo }
     case 'falloAlPreparar': return { ...e, fase: 'error', error: { mensaje: p.mensaje, alPreparar: true } }
     case 'correr': return { ...NUEVA, proyecto: e.proyecto, flujo: e.flujo, fase: 'marcha', reanudar: { entrada: p.entrada, hechos: [] } }
-    case 'detenida': return { ...e, fase: 'error', error: { mensaje: 'Lo detuviste.' }, marcha: QUIETA, aprobaciones: [], google: undefined, reanudar: { entrada: e.reanudar?.entrada ?? '', hechos: Object.entries(e.marcha.nodos).filter(([, n]) => n === 'hecho').map(([id]) => id) } }
+    case 'detenida': return { ...e, fase: 'error', error: { mensaje: 'Lo detuviste.' }, marcha: QUIETA, rastros: cerrarRastros(e.rastros), aprobaciones: [], google: undefined, reanudar: { entrada: e.reanudar?.entrada ?? '', hechos: Object.entries(e.marcha.nodos).filter(([, n]) => n === 'hecho').map(([id]) => id), ultimo: e.reanudar?.ultimo, parado: e.reanudar?.parado } }
     case 'abierta': return { ...e, google: undefined }
-    case 'nodo': return { ...e, marcha: avanzar(e.marcha, p) }
+    case 'nodo': {
+      const marcha = avanzar(e.marcha, p)
+      let rastros = anotarRastro(e.rastros, p, e.flujo)
+      if ((marcha.activos[p.id] ?? 0) > 0) rastros = rastros.map((r) => (r.id === p.id && r.estado !== 'falla' ? { ...r, estado: 'trabaja' } : r))
+      const nombre = p.nombre || e.flujo?.nodos.find((n) => n.id === p.id)?.nombre || p.id
+      const reanudar = e.reanudar && (p.estado === 'termina'
+        ? { ...e.reanudar, ultimo: { id: p.id, nombre, resultado: p.resultado ?? '' }, parado: undefined }
+        : { ...e.reanudar, parado: { id: p.id, nombre } })
+      return { ...e, marcha, rastros, reanudar }
+    }
     case 'aprobar': return { ...e, aprobaciones: [...e.aprobaciones, { id: p.id, titulo: p.titulo, detalle: p.detalle }] }
     case 'respondida': return { ...e, aprobaciones: e.aprobaciones.filter((a) => a.id !== p.id) }
     case 'aviso': return { ...e, avisos: [...e.avisos, p.texto].slice(-200) }
     case 'google': return { ...e, google: p.url }
     case 'fin': return { ...e, fase: 'lista', entregas: p.entregas, aprobaciones: [], reanudar: undefined }
-    case 'error': return { ...e, fase: 'error', error: p, aprobaciones: [], google: undefined, reanudar: { entrada: e.reanudar?.entrada ?? '', hechos: Object.entries(e.marcha.nodos).filter(([, n]) => n === 'hecho').map(([id]) => id) }, marcha: { ...e.marcha, lineas: Object.fromEntries(Object.keys(e.marcha.lineas).map((l) => [l, 'hecha' as const])), nodos: Object.fromEntries(Object.entries(e.marcha.nodos).map(([id, n]) => [id, n === 'trabaja' || n === 'espera' ? 'falla' : n])) } }
+    case 'error': return { ...e, fase: 'error', error: p, rastros: cerrarRastros(e.rastros), aprobaciones: [], google: undefined, reanudar: { entrada: e.reanudar?.entrada ?? '', hechos: Object.entries(e.marcha.nodos).filter(([, n]) => n === 'hecho').map(([id]) => id), ultimo: e.reanudar?.ultimo, parado: e.reanudar?.parado }, marcha: { ...e.marcha, lineas: Object.fromEntries(Object.keys(e.marcha.lineas).map((l) => [l, 'hecha' as const])), nodos: Object.fromEntries(Object.entries(e.marcha.nodos).map(([id, n]) => [id, n === 'trabaja' || n === 'espera' ? 'falla' : n])) } }
   }
 }
 

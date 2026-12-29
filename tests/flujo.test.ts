@@ -37,6 +37,7 @@ test('los datos con mala forma se rechazan con un aviso', () => {
     (f) => { nodo(f, 'fin').config.resultado = 'x'.repeat(20_001) }, (f) => { nodo(f, 'fin').nombre = 'x'.repeat(61) },
     (f) => { f.conexiones[0].hasta = 'nadie' }, (f) => { f.conexiones[0].salida = 'toString' }, (f) => { f.conexiones.push(f.conexiones[0]) },
     (f) => { f.conexiones[0].hasta = 'inicio' }, (f) => { f.nodos = Array(101).fill(f.nodos[0]) },
+    (f) => { f.vueltas = 0 }, (f) => { f.vueltas = 51 }, (f) => { f.vueltas = 1.5 },
   ]
   for (const cambio of cambios) {
     const f = copia()
@@ -47,6 +48,30 @@ test('los datos con mala forma se rechazan con un aviso', () => {
   const f = copia()
   nodo(f, 'buscar').config.maximo = '7'
   assert.equal(leerFlujo(f).nodos.find((n) => n.id === 'buscar')!.config.maximo, 7)
+})
+
+test('un flujo sin tope de vueltas recibe 15', () => {
+  const { vueltas: _, ...sin } = copia()
+  assert.equal(leerFlujo(sin).vueltas, 15)
+  assert.equal(leerFlujo({ ...copia(), vueltas: 8 }).vueltas, 8)
+})
+
+test('un ciclo grande sin evaluador no rompe la revisión', () => {
+  const nodos = [
+    { id: 'inicio', tipo: 'inicio', nombre: 'Inicio', x: 0, y: 0, notas: '', config: { pregunta: '¿Qué?' } },
+    { id: 'c1', tipo: 'condicion', nombre: 'C1', x: 0, y: 0, notas: '', config: { texto: '{{anterior}}', regla: 'vacio' } },
+    ...Array.from({ length: 20 }, (_, i) => ({ id: `p${i}`, tipo: 'prompt', nombre: `P${i}`, x: 0, y: 0, notas: '', config: { texto: '{{anterior}}' } })),
+    { id: 'fin', tipo: 'fin', nombre: 'Fin', x: 0, y: 0, notas: '', config: { formato: 'texto', resultado: '{{anterior}}' } },
+  ]
+  const conexiones = [
+    { desde: 'inicio', salida: 'salida', hasta: 'p0' },
+    ...Array.from({ length: 19 }, (_, i) => ({ desde: `p${i}`, salida: 'salida', hasta: `p${i + 1}` })),
+    { desde: 'p19', salida: 'salida', hasta: 'c1' },
+    { desde: 'c1', salida: 'no', hasta: 'p0' },
+    { desde: 'c1', salida: 'si', hasta: 'fin' },
+  ]
+  const f = leerFlujo({ version: 1, id: 'ciclo', nombre: 'Ciclo', langsmith: false, vueltas: 50, nodos, conexiones })
+  assert.doesNotThrow(() => revisarFlujo(f))
 })
 
 test('un flujo de otra versión se rechaza, y uno sin versión se abre', () => {

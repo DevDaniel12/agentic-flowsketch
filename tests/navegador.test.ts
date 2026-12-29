@@ -12,7 +12,7 @@ import { Annotation, Command, INTERRUPT, MemorySaver, START, StateGraph } from '
 import { MCPAdapter } from '@langchain/mcp-adapters'
 import { crearProyecto, RAIZ } from '../server/codigo.ts'
 import { direccionPermitida } from '../template/src/lib/direcciones.ts'
-import { cerrarNavegador, navegador, soltarNavegador } from '../template/src/lib/navegador.ts'
+import { abrirNavegadores, cerrarNavegador, navegador, soltarNavegador } from '../template/src/lib/navegador.ts'
 import { EJEMPLOS } from './con-clave.ts'
 
 const PUBLICA = '93.184.215.14'
@@ -56,7 +56,11 @@ beforeEach(() => {
   })
   mock.method(MCPAdapter.prototype, 'listTools', async function (this: MCPAdapter) {
     web.args = (this.config.servers.web as { args: string[] }).args
-    return web.ofrece.map((name) => ({ name, invoke: async (d: Record<string, unknown>) => responder(name, d) }))
+    return web.ofrece.map((name) => ({ name, invoke: async (d: Record<string, unknown>) => {
+      const texto = responder(name, d)
+      if (texto.startsWith('### Error')) throw new Error(texto)
+      return texto
+    } }))
   })
   mock.method(MCPAdapter.prototype, 'close', async () => { web.cierres++; web.url = 'about:blank'; web.dialogo = web.archivo = web.colgado = false })
 })
@@ -110,6 +114,24 @@ test('con dos navegadores, dos nodos a la vez no comparten página', async () =>
   soltarNavegador(dos)
   await cerrarNavegador()
   assert.equal(web.cierres, 2)
+})
+
+test('al empezar se abren exactamente los navegadores pedidos', async () => {
+  await abrirNavegadores(3)
+  assert.equal(web.cierres, 0)
+  await cerrarNavegador()
+  assert.equal(web.cierres, 3)
+})
+
+test('si no se pueden abrir todos los navegadores, no sigue con menos', async () => {
+  web.ofrece = OFRECE.filter((n) => n !== 'web_browser_click').concat('web__browser_click')
+  await assert.rejects(abrirNavegadores(2), /no ofrece browser_click|No se pudieron abrir los 2 navegadores/)
+  assert.equal(web.cierres, 2)
+})
+
+test('si Chrome no está, abrir los navegadores lo dice y no sigue', async () => {
+  web.roto = true
+  await assert.rejects(abrirNavegadores(2), /No encontré Google Chrome/)
 })
 
 test('si falta una herramienta esperada, lo dice y cierra el navegador', async () => {
