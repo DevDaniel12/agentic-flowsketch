@@ -2,7 +2,7 @@ import { configInicial, ordenar, type Config, type Conexion, type Flujo, type No
 
 const nodo = (id: string, tipo: Tipo, nombre: string, config: Config = {}): Nodo => ({ id, tipo, nombre, x: 0, y: 0, notas: '', config: { ...configInicial(tipo), ...config } })
 const une = (desde: string, hasta: string, salida: Salida = 'salida'): Conexion => ({ id: `${desde}-${salida}-${hasta}`, desde, salida, hasta })
-const flujo = (nombre: string, nodos: Nodo[], conexiones: Conexion[]) => (): Flujo => ordenar({ version: 1, id: crypto.randomUUID(), nombre, langsmith: false, nodos: structuredClone(nodos), conexiones: structuredClone(conexiones) })
+const flujo = (nombre: string, nodos: Nodo[], conexiones: Conexion[]) => (): Flujo => ordenar({ version: 1, id: crypto.randomUUID(), nombre, langsmith: false, vueltas: 15, nodos: structuredClone(nodos), conexiones: structuredClone(conexiones) })
 
 export const EJEMPLOS: { titulo: string; crear: () => Flujo }[] = [
   {

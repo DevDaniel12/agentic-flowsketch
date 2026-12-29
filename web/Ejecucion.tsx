@@ -100,6 +100,12 @@ function ayudaProveedor(flujo: Flujo): string {
   return ''
 }
 
+const textoReanudar = (reanudar: { hechos: string[]; ultimo?: { nombre: string; resultado: string }; parado?: { nombre: string } }) => {
+  const donde = reanudar.parado ? ` en «${reanudar.parado.nombre}»` : reanudar.hechos.length ? ` después de ${reanudar.hechos.length === 1 ? 'un paso' : `${reanudar.hechos.length} pasos`}` : ''
+  const ultimo = reanudar.ultimo ? ` Lo último que entregó «${reanudar.ultimo.nombre}»: ${reanudar.ultimo.resultado || '(vacío)'}.` : ''
+  return `Este flujo se quedó a medias${donde}.${ultimo || ' ¿Quieres continuar por donde se dejó?'}`
+}
+
 /** La franja bajo el lienzo donde se ejecuta el flujo. */
 export function PanelEjecucion({ control, flujo }: { control: Control; flujo: Flujo }) {
   const id = useId()
@@ -120,7 +126,7 @@ export function PanelEjecucion({ control, flujo }: { control: Control; flujo: Fl
     return () => clearInterval(reloj)
   }, [fase])
   if (!ejecucion) return null
-  const { marcha, proyecto, avisos, google, error, entregas, cambiados, reanudar } = ejecucion
+  const { marcha, proyecto, avisos, rastros, google, error, entregas, cambiados, reanudar } = ejecucion
   const soloEjecutar = !!flujo.peticion
   const textoInicio = (flujo.peticion || entrada).trim()
   const correr = (reconectar = false) => { if (textoInicio) void control.correr(textoInicio, reconectar) }
@@ -151,7 +157,7 @@ export function PanelEjecucion({ control, flujo }: { control: Control; flujo: Fl
         )}
         {fase === 'pregunta' && reanudar && (
           <>
-            <p>Este flujo se quedó a medias{reanudar.hechos.length ? ` después de ${reanudar.hechos.length === 1 ? 'un paso' : `${reanudar.hechos.length} pasos`}` : ''}. ¿Quieres continuar por donde se dejó?</p>
+            <p>{textoReanudar(reanudar)}</p>
             <div className="acciones"><button type="button" onClick={() => void control.olvidar(flujo)}>Empezar de nuevo</button><button type="button" className="principal" onClick={seguir}>Continuar</button></div>
           </>
         )}
@@ -181,6 +187,7 @@ export function PanelEjecucion({ control, flujo }: { control: Control; flujo: Fl
         {fase === 'error' && (
           <>
             <p className="aviso-error" role="alert">{error!.mensaje}</p>
+            {reanudar && (reanudar.parado || reanudar.ultimo) && <p>{textoReanudar(reanudar)}</p>}
             <div className="acciones">
               {error!.google && <button type="button" onClick={() => correr(true)}>Conectar otra vez con Google</button>}
               {error!.alPreparar && <button type="button" className="principal" onClick={() => void control.preparar()}>Reintentar</button>}
@@ -190,6 +197,12 @@ export function PanelEjecucion({ control, flujo }: { control: Control; flujo: Fl
         )}
         {fase === 'lista' && proyecto?.resumen && <p role="status">{proyecto.resumen}</p>}
         {fase === 'lista' && entregas.map((e, i) => <Resultado key={i} entrega={e} proyecto={nombreArchivo(ejecucion.flujo!.nombre)} carpeta={ejecucion.flujo?.carpeta} solo={entregas.length === 1} />)}
+        {rastros.length > 0 && (fase === 'marcha' || fase === 'lista' || fase === 'error') && (
+          <details className="avisos rastros" open={fase === 'marcha'}>
+            <summary>Qué hizo cada nodo ({rastros.length})</summary>
+            <ul>{rastros.map((r) => <li key={r.id}><strong>{r.nombre}</strong>: {r.accion}{r.estado === 'falla' ? ' → falló' : r.resultado !== undefined ? ` → ${r.resultado || '(vacío)'}` : r.estado === 'trabaja' ? '…' : ''}</li>)}</ul>
+          </details>
+        )}
         {avisos.length > 0 && <details className="avisos"><summary>Lo que fue contando el flujo ({avisos.length})</summary><ul>{avisos.map((a, i) => <li key={i}>{a}</li>)}</ul></details>}
         {proyecto && fase !== 'marcha' && (
           <details>

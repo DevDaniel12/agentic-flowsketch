@@ -1,5 +1,5 @@
 import { Annotation, Command, isGraphInterrupt, Send, type LangGraphRunnableConfig } from '@langchain/langgraph'
-import { enLinea } from './aprobacion.ts'
+import { acortar, enLinea } from './aprobacion.ts'
 
 /** Lo que ve un nodo. Cada camino lleva su propia copia, así que lo que pasa en otro a la vez no la cambia. */
 export type EstadoFlujo = {
@@ -22,6 +22,8 @@ type Camino = EstadoFlujo & {
   /** Quién produjo `anterior`: su `paso_<id>` y el nombre que tiene en el dibujo. */
   autor: { id: string; nombre: string }
   numero: number
+  /** Cuántas veces se ejecutó cada Condición, Rutas o Aprobación de un ciclo, con la clave `paso_<id>`. */
+  visitas: Record<string, number>
 }
 type Texto = { rama: number[]; titulo: string; texto: string }
 
@@ -79,9 +81,10 @@ const clave = (c: Camino) => c.rama.join('.')
 
 /** Convierte los caminos que llegan a un nodo Unir en uno solo, con los resultados de todos. */
 function unirCaminos(llegan: Camino[]): Camino {
-  const unido: Camino = { ...llegan[0]!, tarea: '', numero: 0, salidas: {}, vueltas: {}, guardado: {} }
+  const unido: Camino = { ...llegan[0]!, tarea: '', numero: 0, salidas: {}, vueltas: {}, guardado: {}, visitas: {} }
   for (const c of llegan) {
     unido.paso = Math.max(unido.paso, c.paso)
+    for (const [id, n] of Object.entries(c.visitas ?? {})) unido.visitas[id] = Math.max(unido.visitas[id] ?? 0, n)
     for (const [id, paso] of Object.entries(c.guardado)) {
       if (paso <= (unido.guardado[id] ?? -1)) continue
       unido.guardado[id] = paso
@@ -105,8 +108,13 @@ type Paso = (estado: EstadoFlujo, config: LangGraphRunnableConfig) => Promise<Ca
  * Prepara la función que une los nodos. `esperas` dice, para cada nodo Unir, en qué nodos puede haber un camino que todavía
  * va a llegar. Mientras haya alguno, Unir espera un paso más; los que tomaron otro rumbo no cuentan.
  * LangGraph no lo cubre solo: una arista de espera se bloquea si un camino no llega, y `defer` no distingue un Unir dentro de otro.
+ * `rastro.ciclos` son los `paso_<id>` de Condición, Rutas o Aprobación que cierran un ciclo sin Evaluador; `maxVueltas` es el tope del flujo.
  */
-export const trazar = (esperas: Record<string, string[]>) =>
+const recorte = (t: string, max = 400) => (t.length > max ? `${t.slice(0, max)}…` : t)
+
+type Rastro = { ciclos?: string[]; maxVueltas?: number; acciones?: Record<string, string> }
+
+export const trazar = (esperas: Record<string, string[]>, rastro: Rastro = {}) =>
   (yo: string, nombre: string, hacer: Paso, salidas: Record<string, string[]>) =>
     async (estado: typeof Estado.State, config: LangGraphRunnableConfig): Promise<Command> => {
       const caminos: Record<string, { en: string; trae?: Camino } | null> = {}
@@ -119,16 +127,30 @@ export const trazar = (esperas: Record<string, string[]>) =>
         for (const c of llegan) caminos[clave(c)] = null
         camino = unirCaminos(llegan)
       }
+      const visitas = { ...(camino.visitas ?? {}) }
       // Por dónde va el flujo. Solo lo escucha el editor.
       const avisar = (estado: string, mas: object = {}) => config.writer?.({ tipo: 'nodo', id: yo, estado, ...mas })
-      avisar('empieza')
+      const accion = rastro.acciones?.[yo] ?? `Ejecuta «${nombre}»`
+      if (rastro.ciclos?.includes(yo)) {
+        const n = (visitas[yo] ?? 0) + 1
+        const tope = rastro.maxVueltas ?? 15
+        if (n > tope) {
+          avisar('empieza', { accion, nombre })
+          avisar('falla', { accion, nombre })
+          throw new Error(`«${enLinea(nombre)}» dio ${tope} vueltas y se detuvo. El último resultado fue: ${acortar(enLinea((camino.anterior || '(vacío)').slice(0, 960)), 240)}`)
+        }
+        visitas[yo] = n
+      }
+      camino = { ...camino, visitas }
+      avisar('empieza', { accion, nombre })
       const cambio = await hacer(camino, config).catch((error: unknown) => {
-        avisar(isGraphInterrupt(error) ? 'espera' : 'falla')
+        avisar(isGraphInterrupt(error) ? 'espera' : 'falla', { accion, nombre })
         throw error
       })
+      const resultado = recorte(String(cambio.salidas[yo] ?? cambio.anterior ?? ''))
 
       caminos[clave(camino)] = null
-      if (!Object.keys(salidas).length) avisar('termina')
+      if (!Object.keys(salidas).length) avisar('termina', { accion, nombre, resultado })
       if (!Object.keys(salidas).length) return new Command({ update: { caminos, resultados: { [yo]: { rama: camino.rama, titulo: nombre, texto: cambio.anterior ?? '' } } } })
       const destinos = salidas[cambio.ruta ?? 'salida']
       if (!destinos) throw new Error(`«${enLinea(nombre)}» eligió una salida que no existe.`)
@@ -140,6 +162,7 @@ export const trazar = (esperas: Record<string, string[]>) =>
         autor: cambiaTexto ? { id: yo, nombre } : camino.autor,
         salidas: { ...camino.salidas, ...cambio.salidas },
         vueltas: { ...camino.vueltas, ...cambio.vueltas },
+        visitas,
         guardado: { ...camino.guardado, ...Object.fromEntries(Object.keys(cambio.salidas).map((id) => [id, paso])) },
       }
       const siguen = cambio.tareas
@@ -151,13 +174,13 @@ export const trazar = (esperas: Record<string, string[]>) =>
         caminos[clave(trae)] = espera ? { en, trae } : { en }
         return espera ? en : new Send(en, trae)
       })
-      avisar('termina', { salida: cambio.ruta ?? 'salida', hacia: [...new Set(siguen.map((s) => s.en))] })
+      avisar('termina', { salida: cambio.ruta ?? 'salida', hacia: [...new Set(siguen.map((s) => s.en))], accion, nombre, resultado })
       return new Command({ update: { caminos }, goto })
     }
 
 /** Abre el primer camino. */
 export const empezar = (inicio: string) => ({ entrada }: { entrada: string }) =>
-  new Send(inicio, { entrada, anterior: '', tarea: '', salidas: {}, vueltas: {}, rama: [0], paso: 0, guardado: {}, autor: { id: '', nombre: '' }, numero: 0 } satisfies Camino)
+  new Send(inicio, { entrada, anterior: '', tarea: '', salidas: {}, vueltas: {}, visitas: {}, rama: [0], paso: 0, guardado: {}, autor: { id: '', nombre: '' }, numero: 0 } satisfies Camino)
 
 /** Lo que entregó cada Fin al que llegó el flujo, en el orden de sus caminos. */
 export function resultados(estado: typeof Estado.State): (Texto & { id: string })[] {

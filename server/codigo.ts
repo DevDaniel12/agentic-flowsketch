@@ -1,7 +1,7 @@
 // Convierte un flujo revisado en los archivos de un proyecto LangGraph.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { analizarCaminos, Aviso, limitePasos, revisarFlujo, salidasDe, separarRutas, traducirReferencias, nombreArchivo, REFERENCIA, usaIA, type Flujo, type Nodo } from '../shared/flujo.ts'
+import { analizarCaminos, Aviso, limitePasos, revisarFlujo, salidasDe, separarRutas, topeVueltas, traducirReferencias, nombreArchivo, REFERENCIA, usaIA, type Flujo, type Nodo } from '../shared/flujo.ts'
 import { PEDIDOS, type Formato } from '../shared/salida.ts'
 import { leerOrigen, MAX_ORIGENES, separarOrigenes, usaDrive } from '../shared/origenes.ts'
 
@@ -56,6 +56,27 @@ function pedidoDe(n: Nodo, f: Flujo): string {
 
 /** El grupo de navegadores es uno para todo el flujo: vale el máximo que pidió cualquier nodo web. */
 const cuantosNavegadores = (f: Flujo) => Math.min(10, Math.max(1, ...f.nodos.filter((n) => n.tipo === 'herramienta' && n.config.servicio === 'web').map((n) => Number(n.config.navegadores) || 1)))
+
+/** El texto de la traza del editor para este nodo. */
+function accionDe(n: Nodo): string {
+  switch (n.tipo) {
+    case 'inicio': return 'Recibe el texto de partida'
+    case 'prompt': return 'Prepara un texto con los datos del flujo'
+    case 'modelo': return 'Pide una respuesta al modelo'
+    case 'documentos': {
+      const cuantos = origenesDe(n).length
+      return cuantos === 1 ? 'Busca en 1 origen' : `Busca en ${cuantos} orígenes`
+    }
+    case 'herramienta': return n.config.servicio === 'web' ? 'Usa el navegador para abrir páginas' : n.config.servicio === 'gmail' ? 'Usa Gmail' : 'Usa Google Drive'
+    case 'condicion': return 'Revisa el texto y elige Sí o No'
+    case 'rutas': return 'Elige uno de los caminos'
+    case 'evaluador': return 'Revisa si el texto cumple el criterio'
+    case 'orquestador': return 'Divide el trabajo en tareas'
+    case 'unir': return 'Junta los resultados de los caminos'
+    case 'aprobacion': return 'Espera tu aprobación'
+    case 'fin': return 'Entrega el resultado'
+  }
+}
 
 /** El código de un nodo. Cada nodo es una función que recibe el estado y devuelve lo que cambia. */
 export function funcionDe(n: Nodo, f: Flujo): string {
@@ -132,11 +153,27 @@ export function crearGrafo(f: Flujo, propias: Record<string, string> = {}): stri
     ...(servicios.size ? [`import { usarHerramientas } from './lib/herramienta.ts'`] : []),
     ...(deModelo.length ? [`import { ${deModelo.join(', ')} } from './lib/modelo.ts'`] : []),
     `import { DiscoSaver } from './lib/disco.ts'`,
-    ...(servicios.has('web') ? [`import { cerrarNavegador, navegador, soltarNavegador } from './lib/navegador.ts'`] : []),
+    ...(servicios.has('web') ? [`import { abrirNavegadores, cerrarNavegador, navegador, soltarNavegador } from './lib/navegador.ts'`] : []),
     `import type { Formato } from './lib/formatos.ts'`,
   ]
   const lista = (ids: Iterable<string>) => `[${[...new Set(ids)].map(paso).join(', ')}]`
   const { esperas } = analizarCaminos(f)
+  // El Evaluador ya tiene su propio tope en su salida «no». MAX_VUELTAS corta cualquier otro ciclo de Condición, Rutas o Aprobación.
+  const tipos = new Map(f.nodos.map((n) => [n.id, n.tipo]))
+  const siguientes = (id: string) => f.conexiones.filter((c) => c.desde === id && !(tipos.get(id) === 'evaluador' && c.salida === 'no')).map((c) => c.hasta)
+  const puedeVolver = (id: string) => {
+    const visto = new Set<string>()
+    const pila = siguientes(id)
+    while (pila.length) {
+      const x = pila.pop()!
+      if (x === id) return true
+      if (visto.has(x)) continue
+      visto.add(x)
+      pila.push(...siguientes(x))
+    }
+    return false
+  }
+  const ciclos = f.nodos.filter((n) => ['condicion', 'rutas', 'aprobacion'].includes(n.tipo) && puedeVolver(n.id)).map((n) => nombreFuncion(n.id))
   const uniones = f.nodos.map((n) => {
     const salidas = salidasDe(n).map(([salida]) => [salida, destinosDe(f, n.id, salida)] as const)
     // Un nodo Unir puede volver a sí mismo: así espera a los caminos que faltan.
@@ -152,11 +189,14 @@ export const PREGUNTA = ${s(inicio.config.pregunta)}
 export const FORMATOS: Record<string, Formato> = {${f.nodos.filter((n) => n.tipo === 'fin').map((n) => ` ${nombreFuncion(n.id)}: ${s(n.config.formato)}`).join(',')} }
 // Si da más pasos, se supone que da vueltas sin fin.
 export const MAX_PASOS = ${limitePasos(f)}
+/** Cuántas veces puede ejecutarse un nodo Condición, Rutas o Aprobación que está en un ciclo sin Evaluador. */
+export const MAX_VUELTAS = ${topeVueltas(f)}
+export const preparar = async (): Promise<void> => {${servicios.has('web') ? ` await abrirNavegadores(${cuantosNavegadores(f)}) ` : ''}}
 
 ${f.nodos.map((n) => `// Nodo: ${comentario(n.nombre)}\n${Object.hasOwn(propias, n.id) ? propias[n.id] : funcionDe(n, f)}`).join('\n\n')}
 
 // Para cada nodo Unir, los nodos donde puede haber un camino que todavía va a llegar.
-const conectar = trazar({${[...esperas].map(([id, e]) => ` ${nombreFuncion(id)}: ${lista(e)}`).join(',')} })
+const conectar = trazar({${[...esperas].map(([id, e]) => ` ${nombreFuncion(id)}: ${lista(e)}`).join(',')} }, { ciclos: ${JSON.stringify(ciclos)}, maxVueltas: MAX_VUELTAS, acciones: {${f.nodos.map((n) => ` ${nombreFuncion(n.id)}: ${JSON.stringify(accionDe(n))}`).join(',')} } })
 
 export const grafo = new StateGraph(Estado)
 ${uniones.join('\n')}

@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type Dispatch } from 'react'
 import { camposVisibles, MAX_RUTAS, salidasDe, TIPOS, usaIA, type Campo, type Conexion, type Flujo, type Nodo, type Problema, type Salida, type Valor } from '../shared/flujo.ts'
 import { borrar, cambiarSalida, configurar, idConexion, nombreMalo, ponerCampo, ponerLista, usarEnTodos, type Accion, type Editor, type Elemento } from './estado.ts'
+import type { RastroNodo } from './ejecucion.ts'
 import { leerCarpetaAgente, mensajeDe } from './api.ts'
 import { Icono } from './iconos.tsx'
 
-type Props = { editor: Editor; enviar: Dispatch<Accion>; ia?: string | null | false; problemas: Problema[]; eleccion: EleccionModelo; alElegir: (e: EleccionModelo, grupo?: string) => void; alEjecutar: () => void }
+type Props = { editor: Editor; enviar: Dispatch<Accion>; ia?: string | null | false; problemas: Problema[]; eleccion: EleccionModelo; alElegir: (e: EleccionModelo, grupo?: string) => void; alEjecutar: () => void; rastro?: RastroNodo }
 
 export type ClaveModelo = 'proveedor' | 'modelo' | 'modeloClaude' | 'modeloCursor' | 'modeloAgy'
 export type EleccionModelo = Record<ClaveModelo, string>
@@ -113,14 +114,14 @@ export function ListaProblemas({ problemas, ir }: { problemas: Problema[]; ir: (
   )
 }
 
-export function Panel({ editor: { flujo, seleccion }, enviar, problemas, eleccion, alElegir, alEjecutar }: Props) {
+export function Panel({ editor: { flujo, seleccion }, enviar, problemas, eleccion, alElegir, alEjecutar, rastro }: Props) {
   const nodo = seleccion.length === 1 ? flujo.nodos.find((n) => n.id === seleccion[0]) : undefined
   const conexion = seleccion.length === 1 ? flujo.conexiones.find((c) => c.id === seleccion[0]) : undefined
   const eliminar = (texto: string) => <button type="button" className="peligro" onClick={() => enviar({ tipo: 'cambiar', cambio: (f) => borrar(f, seleccion) })}>{texto}</button>
 
   const sugerencias = <datalist id="modelos-anthropic">{MODELOS_ANTHROPIC.map((m) => <option key={m} value={m} />)}</datalist>
 
-  if (nodo) return <aside className="panel nokey" aria-label="Configurar el nodo"><FormularioNodo key={nodo.id} nodo={nodo} flujo={flujo} enviar={enviar} problemas={problemas.filter((p) => p.nodo === nodo.id)} alEjecutar={alEjecutar} />{eliminar('Borrar nodo')}{sugerencias}</aside>
+  if (nodo) return <aside className="panel nokey" aria-label="Configurar el nodo"><FormularioNodo key={nodo.id} nodo={nodo} flujo={flujo} enviar={enviar} problemas={problemas.filter((p) => p.nodo === nodo.id)} alEjecutar={alEjecutar} />{rastro && <div className="campo"><strong>En esta ejecución</strong><p>{rastro.accion}{rastro.estado === 'falla' ? ' → falló' : ''}</p>{rastro.estado !== 'falla' && rastro.resultado !== undefined && <p className="tenue">{rastro.resultado || '(vacío)'}</p>}</div>}{eliminar('Borrar nodo')}{sugerencias}</aside>
   if (conexion) return <aside className="panel nokey" aria-label="Conexión"><FormularioConexion conexion={conexion} flujo={flujo} enviar={enviar} />{eliminar('Borrar conexión')}</aside>
   if (seleccion.length) return <aside className="panel nokey" aria-label="Selección"><h2>{seleccion.length} elementos elegidos</h2>{eliminar('Borrar los elegidos')}</aside>
   return (
@@ -130,6 +131,7 @@ export function Panel({ editor: { flujo, seleccion }, enviar, problemas, eleccio
       {problemas.length ? <ListaProblemas problemas={problemas} ir={(id) => enviar({ tipo: 'ir', id })} /> : <p>Ya puedes ejecutarlo.</p>}
       <SelectorModelo flujo={flujo} eleccion={eleccion} alElegir={alElegir} />
       <p className="tenue">El mismo modelo se elige también arriba, en la barra. Cada nodo puede usar otro.</p>
+      <CampoVueltas vueltas={flujo.vueltas ?? 15} enviar={enviar} />
       <label className="casilla">
         <input type="checkbox" checked={flujo.langsmith} onChange={(ev) => { const langsmith = ev.target.checked; enviar({ tipo: 'cambiar', cambio: (f) => ({ ...f, langsmith }) }) }} />
         <span><strong>Registrar ejecuciones en LangSmith</strong><small>Envía los textos de cada ejecución a un servicio externo. Es opcional.</small></span>
@@ -240,6 +242,23 @@ function CampoNombre({ nodo, nodos, enviar }: { nodo: Nodo; nodos: Nodo[]; envia
         onFocus={() => { antes.current = nodo.nombre }} onChange={(ev) => cambiar(ev.target.value)} onBlur={() => setBorrador(undefined)} />
       {malo && <small id={`${id}-malo`} className="error" role="alert">{malo} Se conserva «{antes.current}».</small>}
     </div>
+  )
+}
+
+function CampoVueltas({ vueltas, enviar }: { vueltas: number; enviar: Dispatch<Accion> }) {
+  const id = useId()
+  const [borrador, setBorrador] = useState<string>()
+  const valido = (t: string) => t.trim() !== '' && Number.isInteger(Number(t)) && Number(t) >= 1 && Number(t) <= 50
+  const malo = borrador !== undefined && !valido(borrador)
+  return (
+    <label className="campo" htmlFor={id}>
+      Vueltas como máximo
+      <input id={id} type="number" min={1} max={50} value={borrador ?? vueltas} aria-invalid={malo}
+        onChange={(ev) => { setBorrador(ev.target.value); if (valido(ev.target.value)) enviar({ tipo: 'cambiar', cambio: (f) => ({ ...f, vueltas: Number(ev.target.value) }) }) }}
+        onBlur={() => setBorrador(undefined)} />
+      {malo && <small className="error" role="alert">Escribe un número entero entre 1 y 50. Se conserva {vueltas}.</small>}
+      <small>Si un bucle da más vueltas que esto, el flujo se detiene. Por defecto son 15.</small>
+    </label>
   )
 }
 

@@ -15,8 +15,8 @@ import { carpetaDe, sinEnlaces } from './proyecto.ts'
 /** Lo que recibe el editor, una línea de JSON cada vez. */
 export type Suceso =
   | { tipo: 'abierta'; ejecucion: string }
-  | { tipo: 'nodo'; id: string; estado: 'empieza' | 'espera' | 'falla' }
-  | { tipo: 'nodo'; id: string; estado: 'termina'; salida?: string; hacia?: string[] }
+  | { tipo: 'nodo'; id: string; estado: 'empieza' | 'espera' | 'falla'; accion?: string; nombre?: string }
+  | { tipo: 'nodo'; id: string; estado: 'termina'; salida?: string; hacia?: string[]; accion?: string; nombre?: string; resultado?: string }
   | { tipo: 'aprobar'; id: string; titulo: string; detalle: string }
   | { tipo: 'aviso'; texto: string }
   /** Hay que abrir este enlace para conectar la cuenta de Google. */
@@ -102,8 +102,8 @@ function revisarClaves(f: Flujo, entorno: NodeJS.ProcessEnv): void {
 
 const abiertas = new Map<string, ChildProcess>()
 
-export type Avance = { hay: true; entrada: string; hilo: string; hechos: string[] } | { hay: false }
-type Guardado = { hilo: string; entrada: string; flujo: string; estado: 'marcha' | 'interrumpida'; hechos: string[] }
+export type Avance = { hay: true; entrada: string; hilo: string; hechos: string[]; ultimo?: { id: string; nombre: string; resultado: string }; parado?: { id: string; nombre: string } } | { hay: false }
+type Guardado = { hilo: string; entrada: string; flujo: string; estado: 'marcha' | 'interrumpida'; hechos: string[]; ultimo?: { id: string; nombre: string; resultado: string }; parado?: { id: string; nombre: string } }
 
 const rutaAvance = (carpeta: string) => path.join(carpeta, '.ejecucion', 'avance.json')
 
@@ -119,12 +119,16 @@ async function escribirAvance(carpeta: string, dato: Guardado): Promise<void> {
   await writeFile(rutaAvance(carpeta), `${JSON.stringify(dato)}\n`)
 }
 
+const copiaAvance = (dato: Guardado): Guardado => ({ ...dato, hechos: [...dato.hechos], ...(dato.ultimo ? { ultimo: { ...dato.ultimo } } : {}), ...(dato.parado ? { parado: { ...dato.parado } } : {}) })
+
 export async function leerAvance(f: Flujo, base: string): Promise<Avance> {
   try {
     const carpeta = await carpetaDe(f, base)
     const d = await leerGuardado(carpeta)
     if (!d || d.flujo !== f.id) return { hay: false }
-    return { hay: true, entrada: d.entrada, hilo: d.hilo, hechos: d.hechos.filter((id) => typeof id === 'string') }
+    const ultimo = d.ultimo && typeof d.ultimo.id === 'string' && typeof d.ultimo.nombre === 'string' && typeof d.ultimo.resultado === 'string' ? d.ultimo : undefined
+    const parado = d.parado && typeof d.parado.id === 'string' && typeof d.parado.nombre === 'string' ? d.parado : undefined
+    return { hay: true, entrada: d.entrada, hilo: d.hilo, hechos: d.hechos.filter((id) => typeof id === 'string'), ...(ultimo ? { ultimo } : {}), ...(parado ? { parado } : {}) }
   } catch {
     return { hay: false }
   }
@@ -192,6 +196,11 @@ export async function ejecutarProyecto(f: Flujo, base: string, { entrada, recone
   let acabo = false
   let termino = false
   let google = false
+  let colaAvance = Promise.resolve()
+  const guardarAvance = () => {
+    const copia = copiaAvance(avance)
+    colaAvance = colaAvance.then(() => escribirAvance(carpeta, copia)).catch((error) => { console.error('No se pudo guardar el avance:', error) })
+  }
   const avisar = (texto: string) => { google ||= pideGoogle(texto); emitir({ tipo: 'aviso', texto: paraElEditor(texto) }) }
   // Lo que el flujo cuenta en la terminal. Los errores que no son un aviso solo interesan a quien programa.
   createInterface({ input: p.stdout! }).on('line', (l) => { if (l.trim()) avisar(l) })
@@ -199,9 +208,14 @@ export async function ejecutarProyecto(f: Flujo, base: string, { entrada, recone
   p.on('message', (m: Suceso) => {
     if (m.tipo === 'nodo') {
       const id = m.id.replace(/^paso_/, '')
-      if (m.estado === 'termina' && !avance.hechos.includes(id)) {
-        avance.hechos.push(id)
-        void escribirAvance(carpeta, avance)
+      if (m.estado === 'termina') {
+        if (!avance.hechos.includes(id)) avance.hechos.push(id)
+        avance.ultimo = { id, nombre: m.nombre || f.nodos.find((n) => n.id === id)?.nombre || id, resultado: m.resultado ?? '' }
+        delete avance.parado
+        guardarAvance()
+      } else if (m.estado === 'empieza' || m.estado === 'falla' || m.estado === 'espera') {
+        avance.parado = { id, nombre: m.nombre || f.nodos.find((n) => n.id === id)?.nombre || id }
+        guardarAvance()
       }
       emitir({ ...m, id, ...('hacia' in m ? { hacia: m.hacia?.map((h) => h.replace(/^paso_/, '')) } : {}) } as Suceso)
     }
@@ -215,8 +229,9 @@ export async function ejecutarProyecto(f: Flujo, base: string, { entrada, recone
     await esperar(p, senal)
   } finally {
     abiertas.delete(ejecucion)
+    await colaAvance
     if (termino) await rm(path.join(carpeta, '.ejecucion'), { recursive: true, force: true }).catch(() => {})
-    else await escribirAvance(carpeta, { ...avance, estado: 'interrumpida' }).catch(() => {})
+    else await escribirAvance(carpeta, { ...copiaAvance(avance), estado: 'interrumpida' }).catch(() => {})
   }
   if (!acabo && !senal.aborted) emitir({ tipo: 'error', mensaje: 'El flujo se cerró antes de terminar. El detalle está en la terminal de FlowSketch.' })
 }

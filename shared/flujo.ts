@@ -10,7 +10,14 @@ export type Config = Record<string, Valor>
 export type Nodo = { id: string; tipo: Tipo; nombre: string; x: number; y: number; config: Config; notas: string }
 /** Los lados solo dicen por dónde se dibuja la línea. Sin ellos sale por la derecha y entra por la izquierda. */
 export type Conexion = { id: string; desde: string; salida: Salida; hasta: string; ladoDesde?: Lado; ladoHasta?: Lado }
-export type Flujo = { version: 1; id: string; nombre: string; langsmith: boolean; nodos: Nodo[]; conexiones: Conexion[]; carpeta?: string; peticion?: string }
+export type Flujo = { version: 1; id: string; nombre: string; langsmith: boolean; vueltas?: number; nodos: Nodo[]; conexiones: Conexion[]; carpeta?: string; peticion?: string }
+export const VUELTAS_DEFECTO = 15
+export const VUELTAS_MIN = 1
+export const VUELTAS_MAX = 50
+export const topeVueltas = (f: Pick<Flujo, 'vueltas'>): number => {
+  const n = Number(f.vueltas)
+  return Number.isInteger(n) && n >= VUELTAS_MIN && n <= VUELTAS_MAX ? n : VUELTAS_DEFECTO
+}
 export type Problema = { nodo?: string; mensaje: string }
 
 export type Campo = {
@@ -122,7 +129,7 @@ export const TIPOS: Record<Tipo, Definicion> = {
       },
       {
         clave: 'navegadores', etiqueta: 'Navegadores', tipo: 'numero', defecto: 1, min: 1, max: 10, deslizador: true, visible: servicioEs('web'),
-        ayuda: 'Cuántos navegadores se despliegan. Con más de uno, varias páginas pueden abrirse a la vez.',
+        ayuda: 'Cuántos navegadores pide este nodo. Al empezar se abre el máximo pedido por cualquier nodo web. Con más de uno, varias páginas pueden abrirse a la vez.',
       },
       { clave: 'instruccion', etiqueta: 'Qué debe hacer', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true },
       ...usaModelo(),
@@ -157,7 +164,7 @@ export const TIPOS: Record<Tipo, Definicion> = {
     campos: [
       { clave: 'texto', etiqueta: 'Texto que se evalúa', tipo: 'parrafo', defecto: '{{anterior}}', plantilla: true },
       { clave: 'criterio', etiqueta: 'Qué debe cumplir', tipo: 'parrafo', defecto: '', plantilla: true },
-      { clave: 'intentos', etiqueta: 'Correcciones como máximo', tipo: 'numero', defecto: 3, min: 1, max: 10, ayuda: 'Al llegar al límite, sigue por «Listo» con la última versión y lo avisa.' },
+      { clave: 'intentos', etiqueta: 'Correcciones como máximo', tipo: 'numero', defecto: 3, min: 1, max: 15, ayuda: 'Al llegar al límite, sigue por «Listo» con la última versión y lo avisa. No puede pasar de las vueltas del flujo.' },
       ...usaModelo(),
     ],
   },
@@ -288,7 +295,9 @@ export function leerFlujo(dato: unknown): Flujo {
   }
   const carpeta = ruta(f.carpeta, 'La carpeta del flujo')
   const peticion = f.peticion === undefined || f.peticion === '' ? undefined : texto(f.peticion, 'La petición', 10_000).trim()
-  return { version: 1, id, nombre: texto(f.nombre, 'El nombre del flujo', 80).trim(), langsmith: f.langsmith === true, nodos, conexiones, ...(carpeta ? { carpeta } : {}), ...(peticion ? { peticion } : {}) }
+  const vueltas = f.vueltas === undefined ? VUELTAS_DEFECTO : Number(f.vueltas)
+  if (!Number.isInteger(vueltas) || vueltas < VUELTAS_MIN || vueltas > VUELTAS_MAX) throw new Aviso(`«Vueltas como máximo» debe ser un número entre ${VUELTAS_MIN} y ${VUELTAS_MAX}.`)
+  return { version: 1, id, nombre: texto(f.nombre, 'El nombre del flujo', 80).trim(), langsmith: f.langsmith === true, vueltas, nodos, conexiones, ...(carpeta ? { carpeta } : {}), ...(peticion ? { peticion } : {}) }
 }
 
 // Cada parte empieza y acaba en un carácter que no es espacio: así un texto con miles de espacios no la hace lenta.
@@ -388,11 +397,8 @@ export function analizarCaminos(f: Flujo): { aLaVez: Map<string, Set<string>>; d
 const PASOS = 100
 const MAX_CORRECCIONES = 1000
 
-/**
- * Cuántos pasos puede dar el flujo antes de suponer que da vueltas sin fin. A los de siempre se suman los que necesitan los
- * evaluadores para gastar todas sus correcciones. Si un bucle está dentro de otro, cada vuelta de fuera repite todas las de dentro.
- */
-export function limitePasos(f: Flujo): number {
+/** Pasos que piden los evaluadores para gastar todas sus correcciones. */
+function pasosDeEvaluadores(f: Flujo): number {
   const alcanza = alcances(f)
   const juntos = (a: string, b: string) => alcanza.get(a)!.has(b) && alcanza.get(b)!.has(a)
   const corrigen = f.nodos.filter((n) => n.tipo === 'evaluador' && f.conexiones.some((c) => c.desde === n.id && c.salida === 'no' && juntos(n.id, c.hasta)))
@@ -405,6 +411,16 @@ export function limitePasos(f: Flujo): number {
     pasos += nodos * grupo.reduce((total, x) => total * (Number(x.config.intentos) + 1), 1)
   })
   return pasos
+}
+
+/**
+ * Cuántos pasos puede dar el flujo antes de suponer que da vueltas sin fin. A los de siempre se suman los que necesitan los
+ * evaluadores para gastar todas sus correcciones, y los de los ciclos que corta «Vueltas como máximo».
+ */
+export function limitePasos(f: Flujo): number {
+  const alcanza = alcances(f)
+  const enCiclo = f.nodos.filter((n) => alcanza.get(n.id)!.has(n.id)).length
+  return pasosDeEvaluadores(f) + (enCiclo ? enCiclo * topeVueltas(f) : 0)
 }
 
 /** Los diseños que se ejecutarían mal: nodos repetidos, esperas sin fin, tareas sin recoger y datos que aún no existen. */
@@ -453,9 +469,13 @@ function revisarCaminos(f: Flujo): Problema[] {
     if (grupo.length > hay && hay >= 2 && grupo[0] === a) p.push({ nodo: a, mensaje: `${grupo.map(nombre).join(', ')} usarían a la vez ${grupo.length} navegadores y hay ${hay}. Sube «Navegadores» o ponlos uno detrás de otro.` })
   }
 
-  if (limitePasos(f) > PASOS + MAX_CORRECCIONES) {
+  if (pasosDeEvaluadores(f) > PASOS + MAX_CORRECCIONES) {
     const mayor = f.nodos.filter((n) => n.tipo === 'evaluador' && alcanza.get(n.id)!.has(n.id)).reduce((a, b) => (Number(b.config.intentos) > Number(a.config.intentos) ? b : a))
     p.push({ nodo: mayor.id, mensaje: `Con tantas correcciones, el flujo podría dar más de ${MAX_CORRECCIONES} pasos. Baja «Correcciones como máximo» en ${nombre(mayor.id)} o en otro Evaluador.` })
+  }
+  const vueltas = topeVueltas(f)
+  for (const n of f.nodos) if (n.tipo === 'evaluador' && Number(n.config.intentos) > vueltas) {
+    p.push({ nodo: n.id, mensaje: `«${n.nombre}» pide ${n.config.intentos} correcciones y el flujo admite ${vueltas} vueltas. Baja «Correcciones como máximo» o sube «Vueltas como máximo».` })
   }
 
   const ids = new Map(f.nodos.map((n) => [igual(n.nombre), n.id]))

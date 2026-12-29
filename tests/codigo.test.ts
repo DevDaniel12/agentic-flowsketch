@@ -93,6 +93,39 @@ test('el archivo de claves de ejemplo tiene exactamente estas líneas', () => {
   })), ['OPENAI_API_KEY=', 'GOOGLE_API_KEY=', 'LANGSMITH_TRACING=true', 'LANGSMITH_API_KEY=', 'LANGSMITH_PROJECT=uno-malo-1-node-options-x'])
 })
 
+test('el código lleva el tope de vueltas y abre los navegadores del deslizador', () => {
+  const vacioCodigo = crearGrafo(vacio())
+  assert.match(vacioCodigo, /export const MAX_VUELTAS = 15/)
+  assert.match(vacioCodigo, /export const preparar = async \(\): Promise<void> => \{\}/)
+  const web = EJEMPLOS[2]!.crear()
+  web.nodos.find((n) => n.config.servicio === 'web')!.config.navegadores = 4
+  const codigo = crearGrafo(web)
+  assert.match(codigo, /await abrirNavegadores\(4\)/)
+  assert.match(codigo, /navegador\("leer", 4\)|navegador\("todo", 4\)/)
+})
+
+test('un ciclo de condición junto a un evaluador sigue teniendo tope de vueltas', () => {
+  const f = leerFlujo({
+    version: 1, id: 'ciclo', nombre: 'Ciclo', langsmith: false, vueltas: 5,
+    nodos: [
+      { id: 'inicio', tipo: 'inicio', nombre: 'Inicio', x: 0, y: 0, notas: '', config: { pregunta: '¿Qué?' } },
+      { id: 'p', tipo: 'prompt', nombre: 'P', x: 0, y: 0, notas: '', config: { texto: '{{anterior}}' } },
+      { id: 'e', tipo: 'evaluador', nombre: 'E', x: 0, y: 0, notas: '', config: { criterio: 'ok', intentos: 3, proveedor: 'cursor', modeloCursor: 'grok-4.7-high' } },
+      { id: 'c', tipo: 'condicion', nombre: 'C', x: 0, y: 0, notas: '', config: { texto: '{{anterior}}', regla: 'vacio' } },
+      { id: 'fin', tipo: 'fin', nombre: 'Fin', x: 0, y: 0, notas: '', config: { formato: 'texto', resultado: '{{anterior}}' } },
+    ],
+    conexiones: [
+      { id: 'a', desde: 'inicio', salida: 'salida', hasta: 'p' },
+      { id: 'b', desde: 'p', salida: 'salida', hasta: 'e' },
+      { id: 'c', desde: 'e', salida: 'no', hasta: 'p' },
+      { id: 'd', desde: 'e', salida: 'si', hasta: 'c' },
+      { id: 'e', desde: 'c', salida: 'no', hasta: 'p' },
+      { id: 'f', desde: 'c', salida: 'si', hasta: 'fin' },
+    ],
+  })
+  assert.match(crearGrafo(f), /ciclos: \["paso_c"\]/)
+})
+
 test('lo que se escribe en cada campo llega al código', () => {
   const codigo = crearGrafo(con(0, (f) => {
     nodo(f, 'inicio').config.pregunta = 'P-INICIO'

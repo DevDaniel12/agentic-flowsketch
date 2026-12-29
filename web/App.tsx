@@ -184,7 +184,7 @@ export function App() {
             <Lienzo editor={editor} enviar={enviar} bloqueado={!!dialogo || enMarcha || guardando} problemas={problemas} marcha={control.ejecucion?.marcha} alEjecutar={crear} />
             <PanelEjecucion control={control} flujo={flujo} />
           </div>
-          <Panel editor={editor} enviar={enviar} ia={ia} problemas={problemas} eleccion={modeloElegido} alElegir={alElegirModelo} alEjecutar={crear} />
+          <Panel editor={editor} enviar={enviar} ia={ia} problemas={problemas} eleccion={modeloElegido} alElegir={alElegirModelo} alEjecutar={crear} rastro={control.ejecucion?.rastros.find((r) => r.id === editor.seleccion[0])} />
         </div>
       </ReactFlowProvider>
       {dialogo?.tipo === 'abrir' && <DialogoAbrir ia={ia} elegir={elegir} describir={() => elegir(vacio(), false, { tipo: 'dibujar' })} abrirCarpeta={async () => {

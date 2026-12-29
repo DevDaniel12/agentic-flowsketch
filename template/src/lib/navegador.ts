@@ -115,6 +115,33 @@ export async function cerrarNavegador(): Promise<void> {
   if (fallos.length) throw fallos[0]
 }
 
+/** Abre exactamente N navegadores al empezar. Si no se pueden abrir todos, cierra lo abierto y no sigue. */
+export async function abrirNavegadores(cantidad: number): Promise<void> {
+  const n = Math.min(10, Math.max(1, Math.floor(cantidad) || 1))
+  while (sesiones.length < n) sesiones.push(nuevaSesion())
+  const fallos: unknown[] = []
+  for (const s of sesiones.slice(0, n)) {
+    try {
+      const herramientas = await (s.abierto ??= abrirNavegador(s))
+      // listTools no arranca Chrome: la primera lectura sí, y así se sabe si los N navegadores están abiertos.
+      let texto: string
+      try {
+        texto = aTexto(await herramientas.find((t) => t.name === 'web_browser_snapshot')!.invoke({}))
+      } catch (error) {
+        texto = `### Error\n${error instanceof Error ? error.message : error}`
+      }
+      if (esError(texto) && /distribution .{0,40} is not found/.test(texto)) throw new Error('No encontré Google Chrome. Instálalo y vuelve a ejecutar el flujo.')
+      if (esError(texto)) throw new Error(texto.slice('### Error'.length).trim() || 'El navegador no respondió al abrirse.')
+    } catch (error) {
+      fallos.push(error)
+    }
+  }
+  if (!fallos.length && sesiones.filter((s) => s.abierto).length >= n) return
+  await cerrarNavegador().catch(() => {})
+  const motivo = fallos[0] instanceof Error ? fallos[0].message : ''
+  throw new Error(motivo.includes('Chrome') ? motivo : `No se pudieron abrir los ${n} navegadores. El flujo no sigue con menos.${motivo ? ` ${motivo}` : ''}`)
+}
+
 /** Devuelve el navegador al grupo. Con uno solo el siguiente nodo sigue en la misma página. */
 export function soltarNavegador(herramientas: StructuredToolInterface[]): void {
   const s = duenos.get(herramientas)

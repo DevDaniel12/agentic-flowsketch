@@ -34,7 +34,7 @@ export const dibujarFlujo = (flujo: Flujo, peticion: string, senal: AbortSignal,
 export const listarDocumentos = (flujo: Flujo) => llamar<Documentos>('/api/documentos', { flujo })
 export const guardarDocumento = (flujo: Flujo, carpeta: string, nombre: string, datos: string) => llamar<Documentos>('/api/documentos', { flujo, carpeta, nombre, datos })
 export const responderEjecucion = (ejecucion: string, id: string, aprobado: boolean) => llamar<object>('/api/responder', { ejecucion, id, aprobado })
-export type Avance = { hay: true; entrada: string; hilo: string; hechos: string[] } | { hay: false }
+export type Avance = { hay: true; entrada: string; hilo: string; hechos: string[]; ultimo?: { id: string; nombre: string; resultado: string }; parado?: { id: string; nombre: string } } | { hay: false }
 export const pedirAvance = (flujo: Flujo) => llamar<Avance>('/api/avance', { flujo })
 export const borrarAvance = (flujo: Flujo) => llamar<object>('/api/avance-borrar', { flujo })
 

@@ -199,7 +199,7 @@ test('los seis diseños se ejecutan', { concurrency: 4 }, async (t) => {
     t.test('una vuelta sin fin da un mensaje claro', async () => {
       const r = await ejecutar(dibujo('inicio > p1\np1 > c1\nc1:si > fin\nc1:no > p1', { c1: { valor: 'nunca' }, p1: { texto: 'igual' } }), [])
       assert.equal(r.codigo, 1)
-      assert.match(r.salida, /El flujo se detuvo: pasó el límite de 100 pasos\. Puede que dé vueltas sin fin/)
+      assert.match(r.salida, /dio 15 vueltas y se detuvo/)
       assert.doesNotMatch(r.salida, /Recursion|GRAPH_/)
     }),
   ])
