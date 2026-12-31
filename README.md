@@ -4,6 +4,27 @@ Editor visual de flujos de IA. Dibujas el flujo con nodos, o lo describes con pa
 
 Corre en tu equipo, solo en `127.0.0.1`. No se aloja en internet.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/story-dark.svg">
+    <img src="docs/assets/story-light.svg" width="100%" alt="Qué hace FlowSketch: 1 dibujas el flujo con nodos, 2 se crea código LangGraph en TypeScript, 3 lo ejecutas en localhost y ves el resultado en el editor">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/flow-dark.svg">
+    <img src="docs/assets/flow-light.svg" width="400" alt="Un token recorre Inicio, Documentos, Modelo, Fin y Aprobación">
+  </picture>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/tipos-dark.svg">
+    <img src="docs/assets/tipos-light.svg" width="100%" alt="Doce tipos de nodo: Inicio, Prompt, Modelo, Documentos, Herramienta, Condición, Rutas, Evaluador, Orquestador, Unir, Aprobación y Fin">
+  </picture>
+</p>
+
 FlowSketch es un proyecto independiente. No está afiliado a Orca, n8n, LangChain ni Google.
 
 ## Qué necesitas
